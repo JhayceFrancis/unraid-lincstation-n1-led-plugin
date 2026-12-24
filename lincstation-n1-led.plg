@@ -4,13 +4,13 @@
 <!ENTITY author    "JhayceFrancis">
 <!ENTITY version   "2026.12.24">
 <!ENTITY launch    "Settings/LincStationLED">
-<!ENTITY gitURL    "https://raw.githubusercontent.com/&author;/unraid-&name;/main">
+<!ENTITY gitURL    "https://raw.githubusercontent.com/&author;/unraid-&name;-plugin/main">
 <!ENTITY pluginURL "&gitURL;/&name;.plg">
 <!ENTITY plgPATH   "/boot/config/plugins/&name;">
 <!ENTITY emhttp    "/usr/local/emhttp/plugins/&name;">
 ]>
 
-<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" min="6.12.0" icon="lightbulb-o" support="https://github.com/&author;/unraid-&name;">
+<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" min="6.12.0" icon="lightbulb-o" support="https://github.com/&author;/unraid-&name;-plugin">
 
 <CHANGES>
 ### 2026.12.24
