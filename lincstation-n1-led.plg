@@ -12,32 +12,19 @@
 
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" min="6.12.0" icon="lightbulb-o" support="https://github.com/&author;/unraid-&name;-plugin">
 
-<CHANGES>
+<CHANGES><![CDATA[
 ### 2026.12.24
 - Initial community release for LincPlus LincStation N1 (Intel Celeron N5105).
 - Direct SMBus/I2C (`i2c-i801`, chip `0x26`) control bypassing incompatible vendor binaries.
 - Added dedicated Unraid WebUI under Settings -> User Utilities.
 - Added ordered multi-color breathing loop, brightness control, and automatic hardware-aware front-panel LEDs.
-</CHANGES>
+]]></CHANGES>
 
-<!-- 1. Default Persistent Configuration -->
-<FILE Name="&plgPATH;/&name;.cfg">
-<INLINE>
-SERVICE="enable"
-RGB_MODE="1"
-BRIGHTNESS="128"
-CYCLE_DELAY="5"
-COLORS="8000FF,00F3FF,0000FF,00B894,32CD32,8B5CF6,FF00FF"
-FRONT_MODE="auto"
-</INLINE>
-</FILE>
-
-<!-- 2. Background Hardware Daemon Script -->
+<!-- 1. Background Hardware Daemon Script -->
 <FILE Name="&emhttp;/scripts/led_daemon.sh" Mode="0755">
-<INLINE>
-#!/bin/bash
+<INLINE><![CDATA[#!/bin/bash
 CFG="/boot/config/plugins/lincstation-n1-led/lincstation-n1-led.cfg"
-[ -f "$CFG" ] &amp;&amp; source "$CFG"
+[ -f "$CFG" ] && source "$CFG"
 
 # Load Intel SMBus and I2C modules
 modprobe i2c-dev 2>/dev/null
@@ -70,16 +57,16 @@ if [ "$FRONT_MODE" = "auto" ]; then
     # Power LED solid white
     i2cset -y "$BUS" 0x26 0xA0 0x01
     # Network LED solid white if eth0 link is active
-    [ "$(cat /sys/class/net/eth0/carrier 2>/dev/null)" = "1" ] &amp;&amp; i2cset -y "$BUS" 0x26 0xA0 0x04
+    [ "$(cat /sys/class/net/eth0/carrier 2>/dev/null)" = "1" ] && i2cset -y "$BUS" 0x26 0xA0 0x04
     # SATA Bays (only light populated SATA drives)
     SATA_COUNT=$(lsblk -d -o TRAN | grep -c "^sata$")
-    [ "$SATA_COUNT" -ge 1 ] &amp;&amp; i2cset -y "$BUS" 0x26 0xA0 0x10
-    [ "$SATA_COUNT" -ge 2 ] &amp;&amp; i2cset -y "$BUS" 0x26 0xA0 0x40
+    [ "$SATA_COUNT" -ge 1 ] && i2cset -y "$BUS" 0x26 0xA0 0x10
+    [ "$SATA_COUNT" -ge 2 ] && i2cset -y "$BUS" 0x26 0xA0 0x40
     # NVMe Slots (0-3)
-    [ -e /dev/nvme0n1 ] &amp;&amp; i2cset -y "$BUS" 0x26 0xA1 0x01
-    [ -e /dev/nvme1n1 ] &amp;&amp; i2cset -y "$BUS" 0x26 0xA1 0x04
-    [ -e /dev/nvme2n1 ] &amp;&amp; i2cset -y "$BUS" 0x26 0xA1 0x10
-    [ -e /dev/nvme3n1 ] &amp;&amp; i2cset -y "$BUS" 0x26 0xA1 0x40
+    [ -e /dev/nvme0n1 ] && i2cset -y "$BUS" 0x26 0xA1 0x01
+    [ -e /dev/nvme1n1 ] && i2cset -y "$BUS" 0x26 0xA1 0x04
+    [ -e /dev/nvme2n1 ] && i2cset -y "$BUS" 0x26 0xA1 0x10
+    [ -e /dev/nvme3n1 ] && i2cset -y "$BUS" 0x26 0xA1 0x40
 elif [ "$FRONT_MODE" = "power_only" ]; then
     i2cset -y "$BUS" 0x26 0xA0 0x01
 fi
@@ -89,11 +76,12 @@ HEX_BRIGHT=$(printf '0x%02x' "${BRIGHTNESS:-128}")
 i2cset -y "$BUS" 0x26 0x90 "0x0${RGB_MODE:-1}"
 i2cset -y "$BUS" 0x26 0x91 "$HEX_BRIGHT"
 
-IFS=',' read -ra COLOR_ARRAY &lt;&lt;&lt; "${COLORS:-00F3FF}"
+IFS=',' read -ra COLOR_ARRAY <<< "${COLORS:-00F3FF}"
 
 # If Solid mode or single color, write once and exit
 if [ "${#COLOR_ARRAY[@]}" -le 1 ] || [ "$RGB_MODE" = "0" ]; then
     HEX="${COLOR_ARRAY[0]//\#/}"
+    HEX="${HEX// /}"
     i2cset -y "$BUS" 0x26 0x92 "0x${HEX:0:2}"
     i2cset -y "$BUS" 0x26 0x93 "0x${HEX:2:2}"
     i2cset -y "$BUS" 0x26 0x94 "0x${HEX:4:2}"
@@ -105,139 +93,171 @@ while true; do
     for RAW_HEX in "${COLOR_ARRAY[@]}"; do
         HEX="${RAW_HEX//\#/}"
         HEX="${HEX// /}"
-        [ "${#HEX}" -ne 6 ] &amp;&amp; continue
+        [ "${#HEX}" -ne 6 ] && continue
         i2cset -y "$BUS" 0x26 0x92 "0x${HEX:0:2}"
         i2cset -y "$BUS" 0x26 0x93 "0x${HEX:2:2}"
         i2cset -y "$BUS" 0x26 0x94 "0x${HEX:4:2}"
         sleep "${CYCLE_DELAY:-5}"
     done
 done
-</INLINE>
+]]></INLINE>
 </FILE>
 
-<!-- 3. Service Wrapper (Start/Restart/Stop) -->
+<!-- 2. Service Wrapper (Start/Restart/Stop) -->
 <FILE Name="&emhttp;/scripts/rc.lincstation-n1-led" Mode="0755">
-<INLINE>
-#!/bin/bash
+<INLINE><![CDATA[#!/bin/bash
 DAEMON="/usr/local/emhttp/plugins/lincstation-n1-led/scripts/led_daemon.sh"
 
 case "$1" in
     start|restart)
         pkill -f "$DAEMON" 2>/dev/null
         sleep 0.5
-        nohup "$DAEMON" >/dev/null 2>&1 &amp;
+        nohup "$DAEMON" </dev/null >/dev/null 2>&1 &
         ;;
     stop)
         pkill -f "$DAEMON" 2>/dev/null
         ;;
 esac
-</INLINE>
+]]></INLINE>
 </FILE>
 
-<!-- 4. Unraid WebUI Page (Settings -> User Utilities -> LincStation N1 LED) -->
+<!-- 3. Unraid WebUI Page (Settings -> User Utilities -> LincStation N1 LED) -->
 <FILE Name="&emhttp;/LincStationLED.page">
-<INLINE>
-Menu="Utilities"
+<INLINE><![CDATA[Menu="Utilities"
 Title="LincStation N1 LED"
 Icon="lightbulb-o"
 ---
-&lt;?PHP
+<?PHP
 $cfgFile = "/boot/config/plugins/lincstation-n1-led/lincstation-n1-led.cfg";
-$cfg = parse_ini_file($cfgFile);
+$defaults = [
+    'SERVICE'     => 'enable',
+    'RGB_MODE'    => '1',
+    'BRIGHTNESS'  => '128',
+    'CYCLE_DELAY' => '5',
+    'COLORS'      => '8000FF,00F3FF,0000FF,00B894,32CD32,8B5CF6,FF00FF',
+    'FRONT_MODE'  => 'auto',
+];
+$cfg = file_exists($cfgFile) ? array_merge($defaults, parse_ini_file($cfgFile) ?: []) : $defaults;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $service    = $_POST['SERVICE'] === 'enable' ? 'enable' : 'disable';
-    $mode       = in_array($_POST['RGB_MODE'], ['0','1','2']) ? $_POST['RGB_MODE'] : '1';
-    $brightness = max(0, min(255, intval($_POST['BRIGHTNESS'])));
-    $delay      = max(1, min(60, intval($_POST['CYCLE_DELAY'])));
-    $colors     = preg_replace('/[^A-Fa-f0-9,]/', '', $_POST['COLORS']);
-    $front      = in_array($_POST['FRONT_MODE'], ['auto','power_only','off']) ? $_POST['FRONT_MODE'] : 'auto';
+    $service    = (($_POST['SERVICE'] ?? '') === 'enable') ? 'enable' : 'disable';
+    $mode       = in_array($_POST['RGB_MODE'] ?? '', ['0','1','2'], true) ? $_POST['RGB_MODE'] : '1';
+    $brightness = max(0, min(255, intval($_POST['BRIGHTNESS'] ?? 128)));
+    $delay      = max(1, min(60, intval($_POST['CYCLE_DELAY'] ?? 5)));
+    $colors     = preg_replace('/[^A-Fa-f0-9,]/', '', $_POST['COLORS'] ?? '');
+    $front      = in_array($_POST['FRONT_MODE'] ?? '', ['auto','power_only','off'], true) ? $_POST['FRONT_MODE'] : 'auto';
 
-    $content = "SERVICE=\"$service\"\nRGB_MODE=\"$mode\"\nBRIGHTNESS=\"$brightness\"\nCYCLE_DELAY=\"$delay\"\nCOLORS=\"$colors\"\nFRONT_MODE=\"$front\"\n";
+    $content  = "SERVICE=\"$service\"\n";
+    $content .= "RGB_MODE=\"$mode\"\n";
+    $content .= "BRIGHTNESS=\"$brightness\"\n";
+    $content .= "CYCLE_DELAY=\"$delay\"\n";
+    $content .= "COLORS=\"$colors\"\n";
+    $content .= "FRONT_MODE=\"$front\"\n";
+
+    @mkdir(dirname($cfgFile), 0755, true);
     file_put_contents($cfgFile, $content);
-    exec("/usr/local/emhttp/plugins/lincstation-n1-led/scripts/rc.lincstation-n1-led restart");
-    $cfg = parse_ini_file($cfgFile);
-    echo "&lt;div style='color:#1AEDBA;margin-bottom:15px;font-weight:bold;'&gt;Settings saved and applied to LincStation N1 hardware.&lt;/div&gt;";
+    exec("/usr/local/emhttp/plugins/lincstation-n1-led/scripts/rc.lincstation-n1-led restart >/dev/null 2>&1");
+    $cfg = array_merge($defaults, parse_ini_file($cfgFile) ?: []);
+    echo "<div style='color:#1AEDBA;margin-bottom:15px;font-weight:bold;'>Settings saved and applied to LincStation N1 hardware.</div>";
 }
-?&gt;
+?>
 
-&lt;form method="POST"&gt;
-    &lt;dl&gt;
-        &lt;dt&gt;Enable LED Controller:&lt;/dt&gt;
-        &lt;dd&gt;
-            &lt;select name="SERVICE"&gt;
-                &lt;option value="enable" &lt;?=($cfg['SERVICE']=='enable'?'selected':'')?&gt;&gt;Enabled&lt;/option&gt;
-                &lt;option value="disable" &lt;?=($cfg['SERVICE']=='disable'?'selected':'')?&gt;&gt;Disabled (All LEDs Off)&lt;/option&gt;
-            &lt;/select&gt;
-        &lt;/dd&gt;
-    &lt;/dl&gt;
+<form method="POST">
+    <input type="hidden" name="csrf_token" value="<?=$var['csrf_token']?>">
+    <dl>
+        <dt>Enable LED Controller:</dt>
+        <dd>
+            <select name="SERVICE">
+                <option value="enable" <?=($cfg['SERVICE']=='enable'?'selected':'')?>>Enabled</option>
+                <option value="disable" <?=($cfg['SERVICE']=='disable'?'selected':'')?>>Disabled (All LEDs Off)</option>
+            </select>
+        </dd>
+    </dl>
 
-    &lt;dl&gt;
-        &lt;dt&gt;Front-Panel Status LEDs:&lt;/dt&gt;
-        &lt;dd&gt;
-            &lt;select name="FRONT_MODE"&gt;
-                &lt;option value="auto" &lt;?=($cfg['FRONT_MODE']=='auto'?'selected':'')?&gt;&gt;Auto-Detect Active Drives &amp; Network (Solid)&lt;/option&gt;
-                &lt;option value="power_only" &lt;?=($cfg['FRONT_MODE']=='power_only'?'selected':'')?&gt;&gt;Power LED Only (Solid White)&lt;/option&gt;
-                &lt;option value="off" &lt;?=($cfg['FRONT_MODE']=='off'?'selected':'')?&gt;&gt;All Front LEDs Off (Stealth Mode)&lt;/option&gt;
-            &lt;/select&gt;
-        &lt;/dd&gt;
-    &lt;/dl&gt;
+    <dl>
+        <dt>Front-Panel Status LEDs:</dt>
+        <dd>
+            <select name="FRONT_MODE">
+                <option value="auto" <?=($cfg['FRONT_MODE']=='auto'?'selected':'')?>>Auto-Detect Active Drives &amp; Network (Solid)</option>
+                <option value="power_only" <?=($cfg['FRONT_MODE']=='power_only'?'selected':'')?>>Power LED Only (Solid White)</option>
+                <option value="off" <?=($cfg['FRONT_MODE']=='off'?'selected':'')?>>All Front LEDs Off (Stealth Mode)</option>
+            </select>
+        </dd>
+    </dl>
 
-    &lt;dl&gt;
-        &lt;dt&gt;RGB Strip Mode:&lt;/dt&gt;
-        &lt;dd&gt;
-            &lt;select name="RGB_MODE"&gt;
-                &lt;option value="0" &lt;?=($cfg['RGB_MODE']=='0'?'selected':'')?&gt;&gt;Solid (Uses First Color)&lt;/option&gt;
-                &lt;option value="1" &lt;?=($cfg['RGB_MODE']=='1'?'selected':'')?&gt;&gt;Breathe (Cycles Through Color List)&lt;/option&gt;
-                &lt;option value="2" &lt;?=($cfg['RGB_MODE']=='2'?'selected':'')?&gt;&gt;Hardware Rainbow Cycle&lt;/option&gt;
-            &lt;/select&gt;
-        &lt;/dd&gt;
-    &lt;/dl&gt;
+    <dl>
+        <dt>RGB Strip Mode:</dt>
+        <dd>
+            <select name="RGB_MODE">
+                <option value="0" <?=($cfg['RGB_MODE']=='0'?'selected':'')?>>Solid (Uses First Color)</option>
+                <option value="1" <?=($cfg['RGB_MODE']=='1'?'selected':'')?>>Breathe (Cycles Through Color List)</option>
+                <option value="2" <?=($cfg['RGB_MODE']=='2'?'selected':'')?>>Hardware Rainbow Cycle</option>
+            </select>
+        </dd>
+    </dl>
 
-    &lt;dl&gt;
-        &lt;dt&gt;RGB Brightness (0-255):&lt;/dt&gt;
-        &lt;dd&gt;&lt;input type="number" name="BRIGHTNESS" min="0" max="255" value="&lt;?=htmlspecialchars($cfg['BRIGHTNESS'])?&gt;"&gt; &lt;span style="opacity:0.7;"&gt;(128 = 50%)&lt;/span&gt;&lt;/dd&gt;
-    &lt;/dl&gt;
+    <dl>
+        <dt>RGB Brightness (0-255):</dt>
+        <dd><input type="number" name="BRIGHTNESS" min="0" max="255" value="<?=htmlspecialchars($cfg['BRIGHTNESS'])?>"> <span style="opacity:0.7;">(128 = 50%)</span></dd>
+    </dl>
 
-    &lt;dl&gt;
-        &lt;dt&gt;Ordered Hex Color List (Comma-Separated):&lt;/dt&gt;
-        &lt;dd&gt;&lt;input type="text" name="COLORS" size="60" value="&lt;?=htmlspecialchars($cfg['COLORS'])?&gt;"&gt;&lt;/dd&gt;
-    &lt;/dl&gt;
+    <dl>
+        <dt>Ordered Hex Color List (Comma-Separated):</dt>
+        <dd><input type="text" name="COLORS" size="60" value="<?=htmlspecialchars($cfg['COLORS'])?>"></dd>
+    </dl>
 
-    &lt;dl&gt;
-        &lt;dt&gt;Color Cycle Delay (Seconds):&lt;/dt&gt;
-        &lt;dd&gt;&lt;input type="number" name="CYCLE_DELAY" min="1" max="60" value="&lt;?=htmlspecialchars($cfg['CYCLE_DELAY'])?&gt;"&gt;&lt;/dd&gt;
-    &lt;/dl&gt;
+    <dl>
+        <dt>Color Cycle Delay (Seconds):</dt>
+        <dd><input type="number" name="CYCLE_DELAY" min="1" max="60" value="<?=htmlspecialchars($cfg['CYCLE_DELAY'])?>"></dd>
+    </dl>
 
-    &lt;dl&gt;
-        &lt;dt&gt;&amp;nbsp;&lt;/dt&gt;
-        &lt;dd&gt;&lt;input type="submit" value="Apply &amp; Restart LED Service"&gt;&lt;/dd&gt;
-    &lt;/dl&gt;
-&lt;/form&gt;
-</INLINE>
+    <dl>
+        <dt>&nbsp;</dt>
+        <dd><input type="submit" value="Apply &amp; Restart LED Service"></dd>
+    </dl>
+</form>
+]]></INLINE>
 </FILE>
 
-<!-- 5. Post-Install Hook -->
+<!-- 4. Post-Install Hook -->
 <FILE Run="/bin/bash">
-<INLINE>
-# Verify i2c-tools is installed
-if ! command -v i2cset &gt;/dev/null 2&gt;&amp;1; then
-    echo "WARNING: i2c-tools (i2cset) not found. Please install i2c-tools via NerdTools or /boot/extra."
+<INLINE><![CDATA[#!/bin/bash
+CFG_DIR="/boot/config/plugins/lincstation-n1-led"
+CFG_FILE="$CFG_DIR/lincstation-n1-led.cfg"
+
+mkdir -p "$CFG_DIR"
+
+# Create default config only if one does not already exist
+if [ ! -f "$CFG_FILE" ]; then
+    cat << 'EOF' > "$CFG_FILE"
+SERVICE="enable"
+RGB_MODE="1"
+BRIGHTNESS="128"
+CYCLE_DELAY="5"
+COLORS="8000FF,00F3FF,0000FF,00B894,32CD32,8B5CF6,FF00FF"
+FRONT_MODE="auto"
+EOF
 fi
 
-# Start the LED service immediately
+# Verify i2c-tools is installed
+if ! command -v i2cset >/dev/null 2>&1; then
+    echo "WARNING: i2c-tools (i2cset) not found. Please install i2c-tools via /boot/extra or NerdTools."
+fi
+
+# Stop any standalone script from earlier testing and launch the plugin daemon
+pkill -f jctower_leds.sh 2>/dev/null
 /usr/local/emhttp/plugins/lincstation-n1-led/scripts/rc.lincstation-n1-led start
 echo "LincStation N1 LED Plugin installed. Access it via Settings -> User Utilities -> LincStation N1 LED."
-</INLINE>
+]]></INLINE>
 </FILE>
 
-<!-- 6. Clean Uninstall Hook -->
+<!-- 5. Clean Uninstall Hook -->
 <FILE Run="/bin/bash" Method="remove">
-<INLINE>
+<INLINE><![CDATA[#!/bin/bash
 /usr/local/emhttp/plugins/lincstation-n1-led/scripts/rc.lincstation-n1-led stop
 rm -rf /usr/local/emhttp/plugins/lincstation-n1-led
 echo "LincStation N1 LED Plugin removed. Config retained at /boot/config/plugins/lincstation-n1-led/."
-</INLINE>
+]]></INLINE>
 </FILE>
 
 </PLUGIN>
