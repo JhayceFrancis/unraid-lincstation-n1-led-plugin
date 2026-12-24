@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "lincstation-n1-led">
 <!ENTITY author    "JhayceFrancis">
-<!ENTITY version   "2026.12.24">
+<!ENTITY version   "2026.12.24b">
 <!ENTITY launch    "Settings/LincStationLED">
 <!ENTITY gitURL    "https://raw.githubusercontent.com/&author;/unraid-&name;-plugin/main">
 <!ENTITY pluginURL "&gitURL;/&name;.plg">
@@ -10,96 +10,328 @@
 <!ENTITY emhttp    "/usr/local/emhttp/plugins/&name;">
 ]>
 
-<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" min="6.12.0" icon="lightbulb-o" support="https://github.com/&author;/unraid-&name;-plugin">
+<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" min="6.12.0" icon="lightbulb-o" support="https://github.com/&author;/unraid-&name;-plugin/issues">
 
 <CHANGES><![CDATA[
+### 2026.12.24b
+- Auto-downloads, validates (`tar -tJf`), caches, and installs `i2c-tools` if missing on the host.
+- Added flicker-free live polling for front-panel network (`eth*`) and SATA/NVMe drive LEDs (no `/boot/config/go` boot restart required).
+- Added independent On/Off controls for the Power Button LED (White / Red / Off), Front Drive & Network Indicators, and RGB Light Strip.
+- Upgraded WebUI with visual HTML5 multi-colour picker (add, remove, reorder, live gradient preview bar, quick mood palettes), brightness slider, and animation speed control.
+- Added lighting mood presets: Slow Changing Rainbow, Hardware Rainbow Cycle, Fading In & Out (Breathe), Smooth Custom Gradient Flow, Static Rainbow, Static Custom Gradient, Solid Colour, and Off.
+- Added live hardware status banner plus built-in Setup Guide, Hardware Disclaimer, and Credits inside the WebUI.
+
 ### 2026.12.24
 - Initial community release for LincPlus LincStation N1 (Intel Celeron N5105).
 - Direct SMBus/I2C (`i2c-i801`, chip `0x26`) control bypassing incompatible vendor binaries.
-- Added dedicated Unraid WebUI under Settings -> User Utilities.
-- Added ordered multi-color breathing loop, brightness control, and automatic hardware-aware front-panel LEDs.
 ]]></CHANGES>
 
 <!-- 1. Background Hardware Daemon Script -->
 <FILE Name="&emhttp;/scripts/led_daemon.sh" Mode="0755">
 <INLINE><![CDATA[#!/bin/bash
+PID_FILE="/var/run/lincstation-n1-led.pid"
+echo $$ > "$PID_FILE"
+trap 'rm -f "$PID_FILE"; exit 0' TERM INT
+
 CFG="/boot/config/plugins/lincstation-n1-led/lincstation-n1-led.cfg"
 [ -f "$CFG" ] && source "$CFG"
+
+# Defaults (backwards-compatible with older v2026.12.24 configs)
+SERVICE="${SERVICE:-enable}"
+POWER_LED="${POWER_LED:-white}"
+FRONT_INDICATORS="${FRONT_INDICATORS:-auto}"
+FRONT_POLL="${FRONT_POLL:-10}"
+STRIP_ENABLED="${STRIP_ENABLED:-enable}"
+STRIP_PRESET="${STRIP_PRESET:-fading}"
+BRIGHTNESS="${BRIGHTNESS:-128}"
+SPEED="${SPEED:-5}"
+COLORS="${COLORS:-8000FF,00F3FF,0000FF,00B894,32CD32,8B5CF6,FF00FF}"
 
 # Load Intel SMBus and I2C modules
 modprobe i2c-dev 2>/dev/null
 modprobe i2c-i801 2>/dev/null
 
-BUS=$(i2cdetect -l 2>/dev/null | grep -i smbus | awk '{print $1}' | cut -d'-' -f2)
+# Wait up to 15 seconds for SMBus to enumerate during early boot
+BUS=""
+for _ in $(seq 1 15); do
+    BUS=$(i2cdetect -l 2>/dev/null | grep -i smbus | awk '{print $1}' | cut -d'-' -f2)
+    [ -n "$BUS" ] && break
+    sleep 1
+done
+
 if [ -z "$BUS" ]; then
     logger -t lincstation-n1-led "Error: SMBus not detected. Ensure acpi_enforce_resources=lax is set in syslinux.cfg."
+    rm -f "$PID_FILE"
     exit 1
 fi
 
-# Stop blinking on all front-panel registers
+# Stop hardware blinking on all front-panel registers
 for reg in 0x50 0x52 0x54 0x56 0x58 0x5A 0x5C 0x5E; do
     i2cset -y "$BUS" 0x26 "$reg" 0x00
 done
 
-# Reset all front-panel solid LEDs to OFF
-i2cset -y "$BUS" 0x26 0xB0 0xFF
-i2cset -y "$BUS" 0x26 0xB1 0xFF
-
+# Master kill switch: turn every LED and the RGB strip completely off
 if [ "$SERVICE" != "enable" ]; then
-    # Turn RGB strip off when disabled
+    i2cset -y "$BUS" 0x26 0xB0 0xFF
+    i2cset -y "$BUS" 0x26 0xB1 0xFF
     i2cset -y "$BUS" 0x26 0x90 0x00
     i2cset -y "$BUS" 0x26 0x91 0x00
+    rm -f "$PID_FILE"
     exit 0
 fi
 
-# Apply Front-Panel LEDs
-if [ "$FRONT_MODE" = "auto" ]; then
-    # Power LED solid white
-    i2cset -y "$BUS" 0x26 0xA0 0x01
-    # Network LED solid white if eth0 link is active
-    [ "$(cat /sys/class/net/eth0/carrier 2>/dev/null)" = "1" ] && i2cset -y "$BUS" 0x26 0xA0 0x04
-    # SATA Bays (only light populated SATA drives)
-    SATA_COUNT=$(lsblk -d -o TRAN | grep -c "^sata$")
-    [ "$SATA_COUNT" -ge 1 ] && i2cset -y "$BUS" 0x26 0xA0 0x10
-    [ "$SATA_COUNT" -ge 2 ] && i2cset -y "$BUS" 0x26 0xA0 0x40
-    # NVMe Slots (0-3)
-    [ -e /dev/nvme0n1 ] && i2cset -y "$BUS" 0x26 0xA1 0x01
-    [ -e /dev/nvme1n1 ] && i2cset -y "$BUS" 0x26 0xA1 0x04
-    [ -e /dev/nvme2n1 ] && i2cset -y "$BUS" 0x26 0xA1 0x10
-    [ -e /dev/nvme3n1 ] && i2cset -y "$BUS" 0x26 0xA1 0x40
-elif [ "$FRONT_MODE" = "power_only" ]; then
-    i2cset -y "$BUS" 0x26 0xA0 0x01
-fi
+# Flicker-free front-panel updater (only writes to I2C when hardware state changes)
+LAST_FRONT_STATE=""
+update_front_leds() {
+    local A0_ON=0
+    local A1_ON=0
 
-# Apply RGB Strip Mode and Brightness
-HEX_BRIGHT=$(printf '0x%02x' "${BRIGHTNESS:-128}")
-i2cset -y "$BUS" 0x26 0x90 "0x0${RGB_MODE:-1}"
-i2cset -y "$BUS" 0x26 0x91 "$HEX_BRIGHT"
+    # Independent Power Button LED (Bit 0x01 = White, Bit 0x02 = Red)
+    if [ "$POWER_LED" = "white" ]; then
+        A0_ON=$((A0_ON | 0x01))
+    elif [ "$POWER_LED" = "red" ]; then
+        A0_ON=$((A0_ON | 0x02))
+    fi
 
-IFS=',' read -ra COLOR_ARRAY <<< "${COLORS:-00F3FF}"
+    # Independent Front Indicators (Network + SATA + NVMe)
+    if [ "$FRONT_INDICATORS" = "auto" ]; then
+        local NET_UP=0
+        for iface in /sys/class/net/eth*; do
+            if [ -r "$iface/carrier" ] && [ "$(cat "$iface/carrier" 2>/dev/null)" = "1" ]; then
+                NET_UP=1
+                break
+            fi
+        done
+        [ "$NET_UP" -eq 1 ] && A0_ON=$((A0_ON | 0x04))
 
-# If Solid mode or single color, write once and exit
-if [ "${#COLOR_ARRAY[@]}" -le 1 ] || [ "$RGB_MODE" = "0" ]; then
-    HEX="${COLOR_ARRAY[0]//\#/}"
-    HEX="${HEX// /}"
-    i2cset -y "$BUS" 0x26 0x92 "0x${HEX:0:2}"
-    i2cset -y "$BUS" 0x26 0x93 "0x${HEX:2:2}"
-    i2cset -y "$BUS" 0x26 0x94 "0x${HEX:4:2}"
-    exit 0
-fi
+        local SATA_COUNT
+        SATA_COUNT=$(lsblk -d -n -o TRAN 2>/dev/null | grep -c "^sata$")
+        [ "$SATA_COUNT" -ge 1 ] && A0_ON=$((A0_ON | 0x10))
+        [ "$SATA_COUNT" -ge 2 ] && A0_ON=$((A0_ON | 0x40))
 
-# Multi-color ordered breathing/cycle loop
-while true; do
-    for RAW_HEX in "${COLOR_ARRAY[@]}"; do
-        HEX="${RAW_HEX//\#/}"
-        HEX="${HEX// /}"
-        [ "${#HEX}" -ne 6 ] && continue
-        i2cset -y "$BUS" 0x26 0x92 "0x${HEX:0:2}"
-        i2cset -y "$BUS" 0x26 0x93 "0x${HEX:2:2}"
-        i2cset -y "$BUS" 0x26 0x94 "0x${HEX:4:2}"
-        sleep "${CYCLE_DELAY:-5}"
-    done
+        [ -e /dev/nvme0n1 ] && A1_ON=$((A1_ON \vert{} 0x01)) [ -e /dev/nvme1n1 ] && A1_ON=$((A1_ON | 0x04))
+        [ -e /dev/nvme2n1 ] && A1_ON=$((A1_ON \vert{} 0x10)) [ -e /dev/nvme3n1 ] && A1_ON=$((A1_ON | 0x40))
+    fi
+
+    local NEW_STATE="${A0_ON}:${A1_ON}"
+    [ "$NEW_STATE" = "$LAST_FRONT_STATE" ] && return 0
+
+    local A0_OFF=$((0xFF ^ A0_ON))
+    local A1_OFF=$((0xFF ^ A1_ON))
+
+    [ "$A0_OFF" -gt 0 ] && i2cset -y "$BUS" 0x26 0xB0 "$(printf '0x\%02x' "$A0_OFF")"
+    [ "$A0_ON"  -gt 0 ] && i2cset -y "$BUS" 0x26 0xA0 "$(printf '0x\%02x' "$A0_ON")"
+    [ "$A1_OFF" -gt 0 ] && i2cset -y "$BUS" 0x26 0xB1 "$(printf '0x\%02x' "$A1_OFF")"
+    [ "$A1_ON"  -gt 0 ] && i2cset -y "$BUS" 0x26 0xA1 "$(printf '0x\%02x' "$A1_ON")"
+
+    LAST_FRONT_STATE="$NEW_STATE"
+}
+
+# Delta RGB writer to minimise SMBus traffic during smooth animations
+LAST_R=-1
+LAST_G=-1
+LAST_B=-1
+write_rgb_delta() {
+    local R=$1 G=$2 B=$3
+    if [ "$R" -ne "$LAST_R" ]; then
+        i2cset -y "$BUS" 0x26 0x92 "$(printf '0x\%02x' "$R")"
+        LAST_R=$R
+    fi
+    if [ "$G" -ne "$LAST_G" ]; then
+        i2cset -y "$BUS" 0x26 0x93 "$(printf '0x\%02x' "$G")"
+        LAST_G=$G
+    fi
+    if [ "$B" -ne "$LAST_B" ]; then
+        i2cset -y "$BUS" 0x26 0x94 "$(printf '0x\%02x' "$B")"
+        LAST_B=$B
+    fi
+}
+
+# Apply initial Power Button + Front Indicator state immediately
+update_front_leds
+DO_FRONT_POLL=0
+[ "$FRONT_INDICATORS" = "auto" ] && DO_FRONT_POLL=1
+
+# Sanitize colour list into VALID_COLORS array
+VALID_COLORS=()
+IFS=',' read -ra RAW_ARRAY <<< "$COLORS"
+for RAW_HEX in "${RAW_ARRAY[@]}"; do
+    CLEAN="${RAW_HEX//\#/}"
+    CLEAN="${CLEAN// /}"
+    if [[ "$CLEAN" =~ ^[0-9A-Fa-f]{6}$ ]]; then
+        VALID_COLORS+=("$CLEAN")
+    fi
 done
+[ "${#VALID_COLORS[@]}" -eq 0 ] && VALID_COLORS=("00F3FF")
+
+# Clamp speed (1-10) and brightness (0-255)
+[ "$SPEED" -lt 1 ] 2>/dev/null && SPEED=1
+[ "$SPEED" -gt 10 ] 2>/dev/null && SPEED=10
+[ "$BRIGHTNESS" -lt 0 ] 2>/dev/null && BRIGHTNESS=0
+[ "$BRIGHTNESS" -gt 255 ] 2>/dev/null && BRIGHTNESS=255
+HEX_BRIGHT=$(printf '0x\%02x' "$BRIGHTNESS")
+
+# Speed lookup tables (index 1 = slowest, index 10 = fastest)
+BREATHE_DELAYS=(0 14 12 10 8 6 5 4 3 2 1)
+INTERP_TICKS=(0 0.60 0.48 0.38 0.30 0.22 0.16 0.12 0.09 0.06 0.04)
+
+# Determine RGB strip execution mode
+STRIP_LOOP_TYPE="none"
+ANIM_PALETTE=()
+
+if [ "$STRIP_ENABLED" != "enable" ] \vert{}\vert{} [ "$STRIP_PRESET" = "off" ]; then
+    i2cset -y "$BUS" 0x26 0x90 0x00
+    i2cset -y "$BUS" 0x26 0x91 0x00
+else
+    case "$STRIP_PRESET" in
+        solid)
+            i2cset -y "$BUS" 0x26 0x90 0x00
+            i2cset -y "$BUS" 0x26 0x91 "$HEX_BRIGHT"
+            HEX="${VALID_COLORS[0]}"
+            write_rgb_delta $((16#${HEX:0:2})) $((16#${HEX:2:2})) $((16#${HEX:4:2}))
+            ;;
+        hw_rainbow)
+            i2cset -y "$BUS" 0x26 0x90 0x02
+            i2cset -y "$BUS" 0x26 0x91 "$HEX_BRIGHT"
+            ;;
+        static_rainbow)
+            # Single-zone hardware: populate dual anchors (Cyan/Magenta) & hold luminous prismatic tone
+            i2cset -y "$BUS" 0x26 0x90 0x00
+            i2cset -y "$BUS" 0x26 0x91 "$HEX_BRIGHT"
+            write_rgb_delta 0 243 255
+            i2cset -y "$BUS" 0x26 0x95 0xFF
+            i2cset -y "$BUS" 0x26 0x96 0x00
+            i2cset -y "$BUS" 0x26 0x97 0xFF
+            ;;
+        static_custom_gradient)
+            # Compute blended RGB midpoint of the custom palette & write dual anchor registers
+            SUM_R=0; SUM_G=0; SUM_B=0; CNT=${#VALID_COLORS[@]}
+            for H in "${VALID_COLORS[@]}"; do
+                SUM_R=$((SUM_R + 16#${H:0:2}))
+                SUM_G=$((SUM_G + 16#${H:2:2}))
+                SUM_B=$((SUM_B + 16#${H:4:2}))
+            done
+            AVG_R=$((SUM_R / CNT)); AVG_G=$((SUM_G / CNT)); AVG_B=$((SUM_B / CNT))
+            END_HEX="${VALID_COLORS[$((CNT - 1))]}"
+            i2cset -y "$BUS" 0x26 0x90 0x00
+            i2cset -y "$BUS" 0x26 0x91 "$HEX_BRIGHT"
+            write_rgb_delta "$AVG_R" "$AVG_G" "$AVG_B"
+            i2cset -y "$BUS" 0x26 0x95 "0x${END_HEX:0:2}"
+            i2cset -y "$BUS" 0x26 0x96 "0x${END_HEX:2:2}"
+            i2cset -y "$BUS" 0x26 0x97 "0x${END_HEX:4:2}"
+            ;;
+        fading)
+            i2cset -y "$BUS" 0x26 0x90 0x01
+            i2cset -y "$BUS" 0x26 0x91 "$HEX_BRIGHT"
+            if [ "${#VALID_COLORS[@]}" -le 1 ]; then
+                HEX="${VALID_COLORS[0]}"
+                write_rgb_delta $((16#${HEX:0:2})) $((16#${HEX:2:2})) $((16#${HEX:4:2}))
+            else
+                STRIP_LOOP_TYPE="breathe"
+                ANIM_PALETTE=("${VALID_COLORS[@]}")
+            fi
+            ;;
+        slow_rainbow)
+            i2cset -y "$BUS" 0x26 0x90 0x00
+            i2cset -y "$BUS" 0x26 0x91 "$HEX_BRIGHT"
+            STRIP_LOOP_TYPE="interp"
+            ANIM_PALETTE=("FF0000" "FF7F00" "FFFF00" "00FF00" "00F3FF" "0000FF" "8B5CF6" "FF00FF")
+            ;;
+        custom_gradient_flow)
+            i2cset -y "$BUS" 0x26 0x90 0x00
+            i2cset -y "$BUS" 0x26 0x91 "$HEX_BRIGHT"
+            if [ "${#VALID_COLORS[@]}" -le 1 ]; then
+                HEX="${VALID_COLORS[0]}"
+                write_rgb_delta $((16#${HEX:0:2})) $((16#${HEX:2:2})) $((16#${HEX:4:2}))
+            else
+                STRIP_LOOP_TYPE="interp"
+                ANIM_PALETTE=("${VALID_COLORS[@]}")
+            fi
+            ;;
+    esac
+fi
+
+# Exit cleanly if neither dynamic front-panel polling nor animated RGB loop is needed
+if [ "$DO_FRONT_POLL" -eq 0 ] && [ "$STRIP_LOOP_TYPE" = "none" ]; then
+    rm -f "$PID_FILE"
+    exit 0
+fi
+
+# ------------------------------------------------------------------------------
+# RUNTIME LOOPS
+# ------------------------------------------------------------------------------
+NEXT_FRONT=$((SECONDS + FRONT_POLL))
+
+# Case A: Front-panel polling only (static/off/hardware-rainbow strip)
+if [ "$STRIP_LOOP_TYPE" = "none" ]; then
+    while true; do
+        sleep "$FRONT_POLL"
+        update_front_leds
+    done
+fi
+
+# Case B: Multi-colour hardware breathe loop + scheduled front-panel polling
+if [ "$STRIP_LOOP_TYPE" = "breathe" ]; then
+    CYCLE_DELAY="${BREATHE_DELAYS[$SPEED]}"
+    NEXT_RGB=0
+    COLOR_IDX=0
+    PAL_LEN=${#ANIM_PALETTE[@]}
+
+    while true; do
+        NOW=$SECONDS
+        if [ "$DO_FRONT_POLL" -eq 1 ] && [ "$NOW" -ge "$NEXT_FRONT" ]; then
+            update_front_leds
+            NEXT_FRONT=$((NOW + FRONT_POLL))
+        fi
+        if [ "$NOW" -ge "$NEXT_RGB" ]; then
+            HEX="${ANIM_PALETTE[$COLOR_IDX]}"
+            write_rgb_delta $((16#${HEX:0:2})) $((16#${HEX:2:2})) $((16#${HEX:4:2}))
+            COLOR_IDX=$(( (COLOR_IDX + 1) % PAL_LEN ))
+            NEXT_RGB=$((NOW + CYCLE_DELAY))
+        fi
+
+        SLEEP_SEC=3600
+        if [ "$DO_FRONT_POLL" -eq 1 ]; then
+            DIFF=$((NEXT_FRONT - SECONDS))
+            [ "$DIFF" -lt "$SLEEP_SEC" ] && SLEEP_SEC=$DIFF
+        fi
+        DIFF=$((NEXT_RGB - SECONDS))
+        [ "$DIFF" -lt "$SLEEP_SEC" ] && SLEEP_SEC=$DIFF
+        [ "$SLEEP_SEC" -lt 1 ] && SLEEP_SEC=1
+        sleep "$SLEEP_SEC"
+    done
+fi
+
+# Case C: Smooth software RGB gradient/rainbow interpolation + scheduled front-panel polling
+if [ "$STRIP_LOOP_TYPE" = "interp" ]; then
+    TICK="${INTERP_TICKS[$SPEED]}"
+    STEPS=24
+    PAL_LEN=${#ANIM_PALETTE[@]}
+    IDX=0
+
+    while true; do
+        NEXT_IDX=$(( (IDX + 1) % PAL_LEN ))
+        C1="${ANIM_PALETTE[$IDX]}"
+        C2="${ANIM_PALETTE[$NEXT_IDX]}"
+        R1=$((16#${C1:0:2})); G1=$((16#${C1:2:2})); B1=$((16#${C1:4:2}))
+        R2=$((16#${C2:0:2})); G2=$((16#${C2:2:2})); B2=$((16#${C2:4:2}))
+
+        for (( s=0; s<STEPS; s++ )); do
+            if [ "$DO_FRONT_POLL" -eq 1 ] && [ "$SECONDS" -ge "$NEXT_FRONT" ]; then
+                update_front_leds
+                NEXT_FRONT=$((SECONDS + FRONT_POLL))
+            fi
+
+            R=$(( R1 + (R2 - R1) * s / STEPS ))
+            G=$(( G1 + (G2 - G1) * s / STEPS ))
+            B=$(( B1 + (B2 - B1) * s / STEPS ))
+            write_rgb_delta "$R" "$G" "$B"
+            sleep "$TICK"
+        done
+
+        IDX=$NEXT_IDX
+    done
+fi
 ]]></INLINE>
 </FILE>
 
@@ -107,15 +339,28 @@ done
 <FILE Name="&emhttp;/scripts/rc.lincstation-n1-led" Mode="0755">
 <INLINE><![CDATA[#!/bin/bash
 DAEMON="/usr/local/emhttp/plugins/lincstation-n1-led/scripts/led_daemon.sh"
+PID_FILE="/var/run/lincstation-n1-led.pid"
+
+stop_daemon() {
+    if [ -f "$PID_FILE" ]; then
+        OLD_PID=$(cat "$PID_FILE" 2>/dev/null)
+        if [ -n "$OLD_PID" ]; then
+            pkill -P "$OLD_PID" 2>/dev/null
+            kill "$OLD_PID" 2>/dev/null
+        fi
+        rm -f "$PID_FILE"
+    fi
+    pkill -f "$DAEMON" 2>/dev/null
+}
 
 case "$1" in
     start|restart)
-        pkill -f "$DAEMON" 2>/dev/null
+        stop_daemon
         sleep 0.5
         nohup "$DAEMON" </dev/null >/dev/null 2>&1 &
         ;;
     stop)
-        pkill -f "$DAEMON" 2>/dev/null
+        stop_daemon
         ;;
 esac
 ]]></INLINE>
@@ -130,124 +375,470 @@ Icon="lightbulb-o"
 <?PHP
 $cfgFile = "/boot/config/plugins/lincstation-n1-led/lincstation-n1-led.cfg";
 $defaults = [
-    'SERVICE'     => 'enable',
-    'RGB_MODE'    => '1',
-    'BRIGHTNESS'  => '128',
-    'CYCLE_DELAY' => '5',
-    'COLORS'      => '8000FF,00F3FF,0000FF,00B894,32CD32,8B5CF6,FF00FF',
-    'FRONT_MODE'  => 'auto',
+    'SERVICE'          => 'enable',
+    'POWER_LED'        => 'white',
+    'FRONT_INDICATORS' => 'auto',
+    'FRONT_POLL'       => '10',
+    'STRIP_ENABLED'    => 'enable',
+    'STRIP_PRESET'     => 'fading',
+    'BRIGHTNESS'       => '128',
+    'SPEED'            => '5',
+    'COLORS'           => '8000FF,00F3FF,0000FF,00B894,32CD32,8B5CF6,FF00FF',
 ];
 $cfg = file_exists($cfgFile) ? array_merge($defaults, parse_ini_file($cfgFile) ?: []) : $defaults;
+$savedNotice = "";
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $service    = (($_POST['SERVICE'] ?? '') === 'enable') ? 'enable' : 'disable';
-    $mode       = in_array($_POST['RGB_MODE'] ?? '', ['0','1','2'], true) ? $_POST['RGB_MODE'] : '1';
-    $brightness = max(0, min(255, intval($_POST['BRIGHTNESS'] ?? 128)));
-    $delay      = max(1, min(60, intval($_POST['CYCLE_DELAY'] ?? 5)));
-    $colors     = preg_replace('/[^A-Fa-f0-9,]/', '', $_POST['COLORS'] ?? '');
-    $front      = in_array($_POST['FRONT_MODE'] ?? '', ['auto','power_only','off'], true) ? $_POST['FRONT_MODE'] : 'auto';
+    $validPresets = ['off','slow_rainbow','hw_rainbow','fading','custom_gradient_flow','static_rainbow','static_custom_gradient','solid'];
+
+    $service   = (($_POST['SERVICE'] ?? '') === 'enable') ? 'enable' : 'disable';
+    $powerLed  = in_array($_POST['POWER_LED'] ?? '', ['white','red','off'], true) ? $_POST['POWER_LED'] : 'white';
+    $frontInd  = (($_POST['FRONT_INDICATORS'] ?? '') === 'auto') ? 'auto' : 'off';
+    $frontPoll = max(2, min(300, intval($_POST['FRONT_POLL'] ?? 10)));
+    $stripEn   = (($_POST['STRIP_ENABLED'] ?? '') === 'enable') ? 'enable' : 'disable';
+    $preset    = in_array($_POST['STRIP_PRESET'] ?? '', $validPresets, true) ? $_POST['STRIP_PRESET'] : 'fading';
+    $bright    = max(0, min(255, intval($_POST['BRIGHTNESS'] ?? 128)));
+    $speed     = max(1, min(10, intval($_POST['SPEED'] ?? 5)));
+    $rawColors = preg_replace('/[^A-Fa-f0-9,]/', '', $_POST['COLORS'] ?? '');
+    if (empty($rawColors)) {
+        $rawColors = '00F3FF';
+    }
 
     $content  = "SERVICE=\"$service\"\n";
-    $content .= "RGB_MODE=\"$mode\"\n";
-    $content .= "BRIGHTNESS=\"$brightness\"\n";
-    $content .= "CYCLE_DELAY=\"$delay\"\n";
-    $content .= "COLORS=\"$colors\"\n";
-    $content .= "FRONT_MODE=\"$front\"\n";
+    $content .= "POWER_LED=\"$powerLed\"\n";
+    $content .= "FRONT_INDICATORS=\"$frontInd\"\n";
+    $content .= "FRONT_POLL=\"$frontPoll\"\n";
+    $content .= "STRIP_ENABLED=\"$stripEn\"\n";
+    $content .= "STRIP_PRESET=\"$preset\"\n";
+    $content .= "BRIGHTNESS=\"$bright\"\n";
+    $content .= "SPEED=\"$speed\"\n";
+    $content .= "COLORS=\"$rawColors\"\n";
 
     @mkdir(dirname($cfgFile), 0755, true);
     file_put_contents($cfgFile, $content);
     exec("/usr/local/emhttp/plugins/lincstation-n1-led/scripts/rc.lincstation-n1-led restart >/dev/null 2>&1");
     $cfg = array_merge($defaults, parse_ini_file($cfgFile) ?: []);
-    echo "<div style='color:#1AEDBA;margin-bottom:15px;font-weight:bold;'>Settings saved and applied to LincStation N1 hardware.</div>";
+    $savedNotice = "Settings saved and applied live to LincStation N1 hardware.";
+}
+
+// Live hardware telemetry snapshot
+$daemonPid = trim(shell_exec("pgrep -f '/usr/local/emhttp/plugins/lincstation-n1-led/scripts/led_daemon.sh' | head -n 1") ?? '');
+$smbus     = trim(shell_exec("i2cdetect -l 2>/dev/null | grep -i smbus | awk '{print \$1}' | head -n 1") ?? '');
+$sataCount = intval(trim(shell_exec("lsblk -d -n -o TRAN 2>/dev/null | grep -c '^sata\$'") ?? '0'));
+$nvmeCount = 0;
+for ($i = 0; $i < 4; $i++) {
+    if (file_exists("/dev/nvme{$i}n1")) $nvmeCount++;
+}
+$ethUp = false;
+foreach (glob('/sys/class/net/eth*/carrier') ?: [] as $carrierFile) {
+    if (trim(@file_get_contents($carrierFile)) === '1') {
+        $ethUp = true;
+        break;
+    }
 }
 ?>
 
-<form method="POST">
+<style>
+.n1-panel { border: 1px solid rgba(128,128,128,0.28); border-radius: 8px; padding: 16px 20px; margin-bottom: 18px; background: rgba(128,128,128,0.05); }
+.n1-panel h3 { margin: 0 0 12px 0; font-size: 1.15em; border-bottom: 1px solid rgba(128,128,128,0.22); padding-bottom: 6px; }
+.n1-status-grid { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.n1-badge { flex: 1 1 170px; border: 1px solid rgba(128,128,128,0.28); border-radius: 6px; padding: 10px 14px; background: rgba(128,128,128,0.06); }
+.n1-badge-label { font-size: 0.78em; opacity: 0.72; text-transform: uppercase; letter-spacing: 0.04em; }
+.n1-badge-val { font-weight: bold; font-size: 1.05em; margin-top: 3px; }
+.n1-ok { color: #1AEDBA; }
+.n1-warn { color: #f59e0b; }
+.n1-gradient-bar { height: 22px; width: 100%; max-width: 540px; border-radius: 6px; border: 1px solid rgba(128,128,128,0.35); margin: 6px 0 12px 0; }
+.n1-swatch-list { display: flex; flex-wrap: wrap; gap: 10px; max-width: 680px; margin-bottom: 10px; }
+.n1-swatch-item { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(128,128,128,0.3); background: rgba(128,128,128,0.08); }
+.n1-swatch-item input[type="color"] { width: 32px; height: 28px; border: none; background: transparent; cursor: pointer; padding: 0; }
+.n1-swatch-hex { font-family: monospace; font-size: 0.9em; width: 64px; }
+.n1-mini-btn { padding: 3px 7px !important; margin: 0 !important; min-width: 0 !important; font-size: 0.82em !important; cursor: pointer; }
+.n1-palette-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.n1-note { font-size: 0.88em; opacity: 0.82; max-width: 680px; line-height: 1.45; margin-top: 6px; }
+.n1-docs details { border: 1px solid rgba(128,128,128,0.25); border-radius: 6px; padding: 10px 14px; margin-bottom: 10px; background: rgba(128,128,128,0.04); }
+.n1-docs summary { cursor: pointer; font-weight: bold; font-size: 1.02em; }
+.n1-docs-body { margin-top: 10px; line-height: 1.55; font-size: 0.93em; }
+.n1-docs-body code { padding: 2px 5px; border-radius: 4px; background: rgba(128,128,128,0.16); font-family: monospace; }
+</style>
+
+<?php if ($savedNotice): ?>
+<div style="padding:10px 14px; margin-bottom:15px; border-radius:6px; border:1px solid #1AEDBA; color:#1AEDBA; font-weight:bold;">
+    <?=htmlspecialchars($savedNotice, ENT_QUOTES, 'UTF-8')?>
+</div>
+<?php endif; ?>
+
+<!-- Live Hardware Telemetry -->
+<div class="n1-status-grid">
+    <div class="n1-badge">
+        <div class="n1-badge-label">Controller Daemon</div>
+        <div class="n1-badge-val <?= $daemonPid ? 'n1-ok' : 'n1-warn' ?>">
+            <?= $daemonPid ? "Active (PID $daemonPid)" : "Idle / Static Mode" ?>
+        </div>
+    </div>
+    <div class="n1-badge">
+        <div class="n1-badge-label">Intel SMBus</div>
+        <div class="n1-badge-val <?= $smbus ? 'n1-ok' : 'n1-warn' ?>">
+            <?= $smbus ? htmlspecialchars($smbus, ENT_QUOTES, 'UTF-8') . " (0x26)" : "Not Detected" ?>
+        </div>
+    </div>
+    <div class="n1-badge">
+        <div class="n1-badge-label">Detected Hardware</div>
+        <div class="n1-badge-val">
+            ETH: <?= $ethUp ? "UP" : "DOWN" ?> &middot; SATA: <?=$sataCount?>/2 &middot; NVMe: <?=$nvmeCount?>/4
+        </div>
+    </div>
+</div>
+
+<form method="POST" id="n1LedForm">
     <input type="hidden" name="csrf_token" value="<?=$var['csrf_token']?>">
-    <dl>
-        <dt>Enable LED Controller:</dt>
-        <dd>
-            <select name="SERVICE">
-                <option value="enable" <?=($cfg['SERVICE']=='enable'?'selected':'')?>>Enabled</option>
-                <option value="disable" <?=($cfg['SERVICE']=='disable'?'selected':'')?>>Disabled (All LEDs Off)</option>
-            </select>
-        </dd>
-    </dl>
+    <input type="hidden" name="COLORS" id="colors_hidden" value="<?=htmlspecialchars($cfg['COLORS'], ENT_QUOTES, 'UTF-8')?>">
 
-    <dl>
-        <dt>Front-Panel Status LEDs:</dt>
-        <dd>
-            <select name="FRONT_MODE">
-                <option value="auto" <?=($cfg['FRONT_MODE']=='auto'?'selected':'')?>>Auto-Detect Active Drives &amp; Network (Solid)</option>
-                <option value="power_only" <?=($cfg['FRONT_MODE']=='power_only'?'selected':'')?>>Power LED Only (Solid White)</option>
-                <option value="off" <?=($cfg['FRONT_MODE']=='off'?'selected':'')?>>All Front LEDs Off (Stealth Mode)</option>
-            </select>
-        </dd>
-    </dl>
+    <!-- Panel 1: Master & Front-Panel Controls -->
+    <div class="n1-panel">
+        <h3>Master, Power Button &amp; Front-Panel Indicators</h3>
 
-    <dl>
-        <dt>RGB Strip Mode:</dt>
-        <dd>
-            <select name="RGB_MODE">
-                <option value="0" <?=($cfg['RGB_MODE']=='0'?'selected':'')?>>Solid (Uses First Color)</option>
-                <option value="1" <?=($cfg['RGB_MODE']=='1'?'selected':'')?>>Breathe (Cycles Through Color List)</option>
-                <option value="2" <?=($cfg['RGB_MODE']=='2'?'selected':'')?>>Hardware Rainbow Cycle</option>
-            </select>
-        </dd>
-    </dl>
+        <dl>
+            <dt>Master LED Controller:</dt>
+            <dd>
+                <select name="SERVICE">
+                    <option value="enable" <?=($cfg['SERVICE']=='enable'?'selected':'')?>>Enabled</option>
+                    <option value="disable" <?=($cfg['SERVICE']=='disable'?'selected':'')?>>Disabled (All Lights &amp; Strip Off)</option>
+                </select>
+            </dd>
+        </dl>
 
-    <dl>
-        <dt>RGB Brightness (0-255):</dt>
-        <dd><input type="number" name="BRIGHTNESS" min="0" max="255" value="<?=htmlspecialchars($cfg['BRIGHTNESS'])?>"> <span style="opacity:0.7;">(128 = 50%)</span></dd>
-    </dl>
+        <dl>
+            <dt>Power Button LED:</dt>
+            <dd>
+                <select name="POWER_LED">
+                    <option value="white" <?=($cfg['POWER_LED']=='white'?'selected':'')?>>On &ndash; Solid White</option>
+                    <option value="red" <?=($cfg['POWER_LED']=='red'?'selected':'')?>>On &ndash; Solid Red</option>
+                    <option value="off" <?=($cfg['POWER_LED']=='off'?'selected':'')?>>Off (Dark)</option>
+                </select>
+            </dd>
+        </dl>
 
-    <dl>
-        <dt>Ordered Hex Color List (Comma-Separated):</dt>
-        <dd><input type="text" name="COLORS" size="60" value="<?=htmlspecialchars($cfg['COLORS'])?>"></dd>
-    </dl>
+        <dl>
+            <dt>Front Drive &amp; Network Indicators:</dt>
+            <dd>
+                <select name="FRONT_INDICATORS">
+                    <option value="auto" <?=($cfg['FRONT_INDICATORS']=='auto'?'selected':'')?>>On &ndash; Auto-Detect Active Network, SATA &amp; NVMe (Live Refresh)</option>
+                    <option value="off" <?=($cfg['FRONT_INDICATORS']=='off'?'selected':'')?>>Off (Stealth Mode)</option>
+                </select>
+            </dd>
+        </dl>
 
-    <dl>
-        <dt>Color Cycle Delay (Seconds):</dt>
-        <dd><input type="number" name="CYCLE_DELAY" min="1" max="60" value="<?=htmlspecialchars($cfg['CYCLE_DELAY'])?>"></dd>
-    </dl>
+        <dl>
+            <dt>Indicator Refresh Interval (Seconds):</dt>
+            <dd>
+                <input type="number" name="FRONT_POLL" min="2" max="300" value="<?=htmlspecialchars($cfg['FRONT_POLL'], ENT_QUOTES, 'UTF-8')?>">
+                <span style="opacity:0.72;">Polls hardware without flicker (only writes to I2C on state change)</span>
+            </dd>
+        </dl>
+    </div>
 
-    <dl>
-        <dt>&nbsp;</dt>
-        <dd><input type="submit" value="Apply &amp; Restart LED Service"></dd>
-    </dl>
+    <!-- Panel 2: RGB Light Strip Studio -->
+    <div class="n1-panel">
+        <h3>RGB Light Strip &amp; Mood Customisation</h3>
+
+        <dl>
+            <dt>RGB Light Strip Power:</dt>
+            <dd>
+                <select name="STRIP_ENABLED">
+                    <option value="enable" <?=($cfg['STRIP_ENABLED']=='enable'?'selected':'')?>>On</option>
+                    <option value="disable" <?=($cfg['STRIP_ENABLED']=='disable'?'selected':'')?>>Off</option>
+                </select>
+            </dd>
+        </dl>
+
+        <dl>
+            <dt>Lighting Mood / Style Preset:</dt>
+            <dd>
+                <select name="STRIP_PRESET" id="strip_preset" onchange="updatePresetNote()">
+                    <option value="slow_rainbow" <?=($cfg['STRIP_PRESET']=='slow_rainbow'?'selected':'')?>>Slow Changing Rainbow (Smooth Spectrum)</option>
+                    <option value="fading" <?=($cfg['STRIP_PRESET']=='fading'?'selected':'')?>>Fading In &amp; Out (Multi-Colour Hardware Breathe)</option>
+                    <option value="custom_gradient_flow" <?=($cfg['STRIP_PRESET']=='custom_gradient_flow'?'selected':'')?>>Custom Gradient Flow (Smooth Colour Morph)</option>
+                    <option value="hw_rainbow" <?=($cfg['STRIP_PRESET']=='hw_rainbow'?'selected':'')?>>Hardware Rainbow Cycle (Chip Built-in)</option>
+                    <option value="static_rainbow" <?=($cfg['STRIP_PRESET']=='static_rainbow'?'selected':'')?>>Static Rainbow (Prismatic Dual-Anchor)</option>
+                    <option value="static_custom_gradient" <?=($cfg['STRIP_PRESET']=='static_custom_gradient'?'selected':'')?>>Static Custom Gradient (Blended Tint / Dual-Anchor)</option>
+                    <option value="solid" <?=($cfg['STRIP_PRESET']=='solid'?'selected':'')?>>Solid Single Colour (First Swatch)</option>
+                    <option value="off" <?=($cfg['STRIP_PRESET']=='off'?'selected':'')?>>Off</option>
+                </select>
+                <div id="preset_note" class="n1-note"></div>
+            </dd>
+        </dl>
+
+        <dl>
+            <dt>Strip Brightness:</dt>
+            <dd>
+                <input type="range" name="BRIGHTNESS" id="brightness_slider" min="0" max="255" value="<?=htmlspecialchars($cfg['BRIGHTNESS'], ENT_QUOTES, 'UTF-8')?>" oninput="updateSliders()" style="vertical-align:middle;width:240px;">
+                <strong id="brightness_label" style="margin-left:10px;"></strong>
+            </dd>
+        </dl>
+
+        <dl>
+            <dt>Transition / Animation Speed:</dt>
+            <dd>
+                <input type="range" name="SPEED" id="speed_slider" min="1" max="10" value="<?=htmlspecialchars($cfg['SPEED'], ENT_QUOTES, 'UTF-8')?>" oninput="updateSliders()" style="vertical-align:middle;width:240px;">
+                <strong id="speed_label" style="margin-left:10px;"></strong>
+            </dd>
+        </dl>
+
+        <dl>
+            <dt>Multi-Colour &amp; Gradient Picker:</dt>
+            <dd>
+                <div id="gradient_preview" class="n1-gradient-bar" title="Ordered colour gradient preview"></div>
+                <div id="swatch_list" class="n1-swatch-list"></div>
+                <div>
+                    <button type="button" class="n1-mini-btn" onclick="addColor('#00F3FF')">+ Add Colour</button>
+                </div>
+                <div class="n1-palette-bar">
+                    <span style="opacity:0.75;align-self:center;font-size:0.88em;">Quick Palettes:</span>
+                    <button type="button" class="n1-mini-btn" onclick="loadPalette('8000FF,00F3FF,0000FF,00B894,32CD32,8B5CF6,FF00FF')">Cyberpunk 7</button>
+                    <button type="button" class="n1-mini-btn" onclick="loadPalette('FF0000,FF7F00,FFFF00,00FF00,00F3FF,0000FF,8B5CF6')">Rainbow</button>
+                    <button type="button" class="n1-mini-btn" onclick="loadPalette('00F3FF,0077FF,00B894,1AEDBA')">Ocean Breeze</button>
+                    <button type="button" class="n1-mini-btn" onclick="loadPalette('FF3366,FF7B00,FFB703,8B5CF6')">Sunset Glow</button>
+                    <button type="button" class="n1-mini-btn" onclick="loadPalette('FF00FF,8B5CF6,00F3FF')">Synthwave</button>
+                </div>
+                <div class="n1-note">
+                    Used by <strong>Fading In &amp; Out</strong>, <strong>Custom Gradient Flow</strong>, <strong>Static Custom Gradient</strong>, and <strong>Solid Single Colour</strong>. Reorder swatches with &uarr;/&darr; to control sequence direction.
+                </div>
+            </dd>
+        </dl>
+
+        <dl>
+            <dt>&nbsp;</dt>
+            <dd>
+                <input type="submit" value="Apply &amp; Restart LED Service">
+            </dd>
+        </dl>
+    </div>
 </form>
+
+<!-- Panel 3: Built-in Guides, Disclaimer & Credits -->
+<div class="n1-docs">
+    <details>
+        <summary>Setup &amp; Usage Guide</summary>
+        <div class="n1-docs-body">
+            <p><strong>1. Required Syslinux Boot Parameter:</strong> On Unraid, go to <strong>Main &rarr; Flash &rarr; Syslinux Configuration</strong> and append <code>acpi_enforce_resources=lax</code> to the <code>append</code> line of your default boot entry, then reboot. Without this kernel flag, ACPI blocks Linux from exposing the Intel N5105 SMBus (<code>i2c-i801</code>).</p>
+            <p><strong>2. Dependencies:</strong> This plugin automatically downloads, verifies, caches, and installs <code>i2c-tools</code> if missing. No manual <code>/boot/config/go</code> edits are required.</p>
+            <p><strong>3. Single-Zone Hardware Behaviour:</strong> The LincStation N1 LED controller (SMBus address <code>0x26</code>) drives a single-zone RGB strip rather than individually addressable ARGB LEDs. Animated moods (<em>Slow Changing Rainbow</em>, <em>Custom Gradient Flow</em>, <em>Fading In &amp; Out</em>) transition smoothly across all colours over time, while static gradient/rainbow presets populate both hardware anchor registers (<code>0x92&ndash;0x97</code>) and hold a steady blended tone.</p>
+            <p><strong>4. Troubleshooting:</strong> Verify SMBus detection in the Unraid terminal with <code>i2cdetect -l | grep -i smbus</code> and check daemon logs with <code>grep lincstation-n1-led /var/log/syslog</code>.</p>
+        </div>
+    </details>
+
+    <details>
+        <summary>Hardware Disclaimer &amp; Warranty Notice</summary>
+        <div class="n1-docs-body">
+            <p><strong>Unofficial Community Plugin:</strong> This software is an independent, open-source community project and is <strong>not</strong> affiliated with, endorsed by, or supported by LincPlus or Lime Technology (Unraid).</p>
+            <p><strong>Direct I2C / SMBus Hardware Access:</strong> This plugin writes directly to SMBus controller address <code>0x26</code> on the LincPlus LincStation N1 motherboard (Intel Celeron N5105). It must <strong>only</strong> be installed on compatible LincStation N1 hardware. Writing raw I2C registers on unrelated motherboards may cause unexpected system behaviour.</p>
+            <p><strong>No Warranty (GNU GPLv3):</strong> This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. You assume full responsibility for installing and running this plugin on your server.</p>
+        </div>
+    </details>
+
+    <details>
+        <summary>Credits, Acknowledgements &amp; Licence</summary>
+        <div class="n1-docs-body">
+            <p>Built and maintained by <strong>JhayceFrancis</strong>, standing on the shoulders of community reverse-engineering and I2C register documentation by:</p>
+            <ul>
+                <li><strong>BigBobDalton</strong> (<code>LincStation-N1-TrueNAS-LED</code>) &ndash; Direct SMBus/I2C LED workaround concepts.</li>
+                <li><strong>mluisbrown</strong> &ndash; LincStation N1 Unraid LED documentation and recovery references.</li>
+                <li><strong>ffalt</strong> (<code>led_control.md</code> Gist) &ndash; Register mapping for address <code>0x26</code> (front-panel bitmasks and RGB strip registers).</li>
+                <li><strong>tsew / fmiguelmmartins</strong> (<code>lincstation_leds</code>) &ndash; Community LED and hardware daemon fixes for LincStation N1.</li>
+            </ul>
+            <p>Licensed under the <strong>GNU General Public License v3.0 (GPL-3.0)</strong>. Source &amp; support: <a href="https://github.com/JhayceFrancis/unraid-lincstation-n1-led-plugin" target="_blank" rel="noopener">github.com/JhayceFrancis/unraid-lincstation-n1-led-plugin</a></p>
+        </div>
+    </details>
+</div>
+
+<script>
+const PRESET_NOTES = {
+    slow_rainbow: "Smoothly morphs across the full rainbow spectrum using software RGB interpolation. Fully obeys your Speed and Brightness sliders.",
+    fading: "Uses the N1 hardware breathing engine (mode 0x01) while stepping through every swatch in your Multi-Colour Picker at your chosen Speed.",
+    custom_gradient_flow: "Continuously blends from each swatch in your Multi-Colour Picker to the next without turning off between colours.",
+    hw_rainbow: "Delegates directly to the N1 microcontroller's built-in rainbow mode (0x02). Runs with zero CPU usage; hardware controls cycle speed.",
+    static_rainbow: "Populates dual prismatic anchor registers (0x92-0x97) and holds a steady luminous tone (N1 hardware is single-zone RGB).",
+    static_custom_gradient: "Calculates a blended tint from all swatches in your gradient picker and populates both hardware colour anchors (0x92-0x97).",
+    solid: "Holds the first swatch in your Multi-Colour Picker as a steady static colour.",
+    off: "Powers down the RGB strip completely while leaving your Power Button and Front Indicators untouched."
+};
+
+const SPEED_LABELS = [
+    "", "1 (Ultra Slow)", "2 (Very Slow)", "3 (Slow)", "4 (Relaxed)",
+    "5 (Medium)", "6 (Brisk)", "7 (Lively)", "8 (Fast)", "9 (Very Fast)", "10 (Rapid)"
+];
+
+let palette = (document.getElementById('colors_hidden').value || '00F3FF')
+    .split(',')
+    .map(c => c.replace(/[^A-Fa-f0-9]/g, '').toUpperCase())
+    .filter(c => c.length === 6);
+if (!palette.length) palette = ['00F3FF'];
+
+function syncHidden() {
+    document.getElementById('colors_hidden').value = palette.join(',');
+    const bar = document.getElementById('gradient_preview');
+    if (palette.length === 1) {
+        bar.style.background = '#' + palette[0];
+    } else {
+        bar.style.background = 'linear-gradient(90deg, ' + palette.map(c => '#' + c).join(', ') + ')';
+    }
+}
+
+function renderPalette() {
+    const container = document.getElementById('swatch_list');
+    container.innerHTML = '';
+    palette.forEach((hex, idx) => {
+        const item = document.createElement('div');
+        item.className = 'n1-swatch-item';
+
+        const picker = document.createElement('input');
+        picker.type = 'color';
+        picker.value = '#' + hex;
+        picker.addEventListener('input', (e) => {
+            palette[idx] = e.target.value.replace('#', '').toUpperCase();
+            hexLabel.textContent = '#' + palette[idx];
+            syncHidden();
+        });
+
+        const hexLabel = document.createElement('span');
+        hexLabel.className = 'n1-swatch-hex';
+        hexLabel.textContent = '#' + hex;
+
+        const upBtn = document.createElement('button');
+        upBtn.type = 'button';
+        upBtn.className = 'n1-mini-btn';
+        upBtn.textContent = '\u2191';
+        upBtn.title = 'Move earlier';
+        upBtn.disabled = idx === 0;
+        upBtn.onclick = () => { moveColor(idx, -1); };
+
+        const downBtn = document.createElement('button');
+        downBtn.type = 'button';
+        downBtn.className = 'n1-mini-btn';
+        downBtn.textContent = '\u2193';
+        downBtn.title = 'Move later';
+        downBtn.disabled = idx === palette.length - 1;
+        downBtn.onclick = () => { moveColor(idx, 1); };
+
+        const rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'n1-mini-btn';
+        rmBtn.textContent = '\u2715';
+        rmBtn.title = 'Remove colour';
+        rmBtn.disabled = palette.length <= 1;
+        rmBtn.onclick = () => { removeColor(idx); };
+
+        item.appendChild(picker);
+        item.appendChild(hexLabel);
+        item.appendChild(upBtn);
+        item.appendChild(downBtn);
+        item.appendChild(rmBtn);
+        container.appendChild(item);
+    });
+    syncHidden();
+}
+
+function addColor(defaultHex) {
+    palette.push(defaultHex.replace('#', '').toUpperCase());
+    renderPalette();
+}
+
+function removeColor(idx) {
+    if (palette.length <= 1) return;
+    palette.splice(idx, 1);
+    renderPalette();
+}
+
+function moveColor(idx, delta) {
+    const target = idx + delta;
+    if (target < 0 || target >= palette.length) return;
+    const tmp = palette[idx];
+    palette[idx] = palette[target];
+    palette[target] = tmp;
+    renderPalette();
+}
+
+function loadPalette(csv) {
+    palette = csv.split(',').map(c => c.trim().toUpperCase()).filter(c => c.length === 6);
+    renderPalette();
+}
+
+function updateSliders() {
+    const bVal = parseInt(document.getElementById('brightness_slider').value, 10);
+    const bPct = Math.round((bVal / 255) * 100);
+    document.getElementById('brightness_label').textContent = bPct + '% (' + bVal + '/255)';
+
+    const sVal = parseInt(document.getElementById('speed_slider').value, 10);
+    document.getElementById('speed_label').textContent = SPEED_LABELS[sVal] || sVal;
+}
+
+function updatePresetNote() {
+    const val = document.getElementById('strip_preset').value;
+    document.getElementById('preset_note').textContent = PRESET_NOTES[val] || '';
+}
+
+renderPalette();
+updateSliders();
+updatePresetNote();
+</script>
 ]]></INLINE>
 </FILE>
 
-<!-- 4. Post-Install Hook -->
+<!-- 4. Post-Install Hook (Auto-Install i2c-tools + Launch Daemon) -->
 <FILE Run="/bin/bash">
 <INLINE><![CDATA[#!/bin/bash
 CFG_DIR="/boot/config/plugins/lincstation-n1-led"
 CFG_FILE="$CFG_DIR/lincstation-n1-led.cfg"
+PKG_DIR="$CFG_DIR/packages"
+PKG_NAME="i2c-tools-4.1-x86_64-1_slonly.txz"
+PKG_FILE="$PKG_DIR/$PKG_NAME"
+PKG_URL="https://raw.githubusercontent.com/JhayceFrancis/unraid-lincstation-n1-led-plugin/main/packages/$PKG_NAME"
 
-mkdir -p "$CFG_DIR"
+mkdir -p "$CFG_DIR" "$PKG_DIR"
 
-# Create default config only if one does not already exist
+# 1. Create default config only if one does not already exist
 if [ ! -f "$CFG_FILE" ]; then
     cat << 'EOF' > "$CFG_FILE"
 SERVICE="enable"
-RGB_MODE="1"
+POWER_LED="white"
+FRONT_INDICATORS="auto"
+FRONT_POLL="10"
+STRIP_ENABLED="enable"
+STRIP_PRESET="fading"
 BRIGHTNESS="128"
-CYCLE_DELAY="5"
+SPEED="5"
 COLORS="8000FF,00F3FF,0000FF,00B894,32CD32,8B5CF6,FF00FF"
-FRONT_MODE="auto"
 EOF
 fi
 
-# Verify i2c-tools is installed
-if ! command -v i2cset >/dev/null 2>&1; then
-    echo "WARNING: i2c-tools (i2cset) not found. Please install i2c-tools via /boot/extra or NerdTools."
+# 2. Auto-download, validate, cache, and install i2c-tools if missing
+if ! command -v i2cset >/dev/null 2>&1 || ! command -v i2cdetect >/dev/null 2>&1; then
+    echo "i2c-tools not detected. Checking local flash cache..."
+    if [ ! -f "$PKG_FILE" ] || ! tar -tJf "$PKG_FILE" >/dev/null 2>&1; then
+        echo "Downloading $PKG_NAME from plugin repository..."
+        curl -4 -fsSL --retry 2 --connect-timeout 10 "$PKG_URL" -o "$PKG_FILE.tmp" || \
+        curl -fsSL --retry 2 --connect-timeout 10 "$PKG_URL" -o "$PKG_FILE.tmp"
+
+        if [ -f "$PKG_FILE.tmp" ] && tar -tJf "$PKG_FILE.tmp" >/dev/null 2>&1; then
+            mv "$PKG_FILE.tmp" "$PKG_FILE"
+        else
+            rm -f "$PKG_FILE.tmp"
+            echo "WARNING: Could not download valid $PKG_NAME. Install i2c-tools manually or check network access."
+        fi
+    fi
+
+    if [ -f "$PKG_FILE" ] && tar -tJf "$PKG_FILE" >/dev/null 2>&1; then
+        echo "Installing $PKG_NAME..."
+        upgradepkg --install-new "$PKG_FILE"
+    fi
+else
+    echo "i2c-tools already installed."
 fi
 
-# Stop any standalone script from earlier testing and launch the plugin daemon
+# 3. Stop any legacy standalone script and start the plugin daemon
 pkill -f jctower_leds.sh 2>/dev/null
 /usr/local/emhttp/plugins/lincstation-n1-led/scripts/rc.lincstation-n1-led start
-echo "LincStation N1 LED Plugin installed. Access it via Settings -> User Utilities -> LincStation N1 LED."
+echo "LincStation N1 LED Plugin (v2026.12.24b) installed. Access it via Settings -> User Utilities -> LincStation N1 LED."
 ]]></INLINE>
 </FILE>
 
