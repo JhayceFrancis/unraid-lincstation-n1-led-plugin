@@ -14,7 +14,7 @@ A lightweight, native Unraid plugin for controlling the front-panel status LEDs 
 ## Installation
 1. Open Unraid WebUI → **Plugins** → **Install Plugin**.
 2. Paste the raw `.plg` URL:
-   `https://raw.githubusercontent.com/JhayceFrancis/unraid-lincstation-n1-led/main/lincstation-n1-led.plg`
+   `https://raw.githubusercontent.com/JhayceFrancis/unraid-lincstation-n1-led-plugin/main/lincstation-n1-led.plg`
 3. Click **Install**.
 
 ## Credits & Acknowledgements
