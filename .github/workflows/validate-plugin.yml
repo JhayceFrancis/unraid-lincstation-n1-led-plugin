@@ -1,0 +1,110 @@
+name: Validate Unraid Plugin & CA Templates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Lint XML, Bash, PHP & CA Assets
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Ensure linting tools are available
+        run: |
+          if ! command -v xmllint >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y libxml2-utils
+          fi
+          command -v php >/dev/null 2>&1 || sudo apt-get install -y php-cli
+          command -v shellcheck >/dev/null 2>&1 || sudo apt-get install -y shellcheck
+
+      - name: Check for accidental copy-paste escape sequences
+        run: |
+          if grep -nE '\\vert\{\}|0x\\%' lincstation-n1-led.plg; then
+            echo "::error::Found stray escape sequence in lincstation-n1-led.plg"
+            exit 1
+          fi
+
+      - name: Validate XML manifests
+        run: |
+          xmllint --noout lincstation-n1-led.plg
+          xmllint --noout plugins/lincstation-n1-led.xml
+          xmllint --noout ca_profile.xml
+          xmllint --noent lincstation-n1-led.plg > /tmp/expanded.plg
+
+      - name: Extract and lint inline Bash & PHP scripts
+        run: |
+          python3 - << 'EOF'
+          import os, pathlib, xml.etree.ElementTree as ET
+
+          tree = ET.parse('/tmp/expanded.plg')
+          root = tree.getroot()
+          out = pathlib.Path('/tmp/plg_check')
+          out.mkdir(parents=True, exist_ok=True)
+
+          for idx, f in enumerate(root.findall('FILE'), start=1):
+              inline = f.find('INLINE')
+              if inline is None or not inline.text:
+                  continue
+              name = f.get('Name', '')
+              run_cmd = f.get('Run', '')
+              text = inline.text
+
+              if name.endswith('.page'):
+                  parts = text.split('---', 1)
+                  php_body = parts[1] if len(parts) == 2 else text
+                  (out / f'{idx}_webui.php').write_text(php_body, encoding='utf-8')
+              elif run_cmd == '/bin/bash' or name.endswith('.sh') or 'rc.' in name or text.lstrip().startswith('#!/bin/bash'):
+                  (out / f'{idx}_script.sh').write_text(text, encoding='utf-8')
+          EOF
+
+          for script in /tmp/plg_check/*_script.sh; do
+            echo "Checking Bash syntax: $script"
+            bash -n "$script"
+            shellcheck -S warning "$script"
+          done
+
+          for page in /tmp/plg_check/*_webui.php; do
+            echo "Checking PHP syntax: $page"
+            php -l "$page"
+          done
+
+      - name: Validate Community Applications rules & bundled assets
+        run: |
+          python3 - << 'EOF'
+          import pathlib, xml.etree.ElementTree as ET
+
+          plg_root = ET.parse('/tmp/expanded.plg').getroot()
+          ca_root = ET.parse('plugins/lincstation-n1-led.xml').getroot()
+          prof_root = ET.parse('ca_profile.xml').getroot()
+
+          plg_url = plg_root.get('pluginURL', '').strip()
+          ca_url = (ca_root.findtext('PluginURL') or '').strip()
+          assert plg_url and plg_url == ca_url, f"PluginURL mismatch: {plg_url} != {ca_url}"
+
+          # CA reads Date & Changes directly from .plg, not the XML wrapper
+          assert ca_root.find('Date') is None, "Remove <Date> from plugins/lincstation-n1-led.xml"
+          assert ca_root.find('Changes') is None, "Remove <Changes> from plugins/lincstation-n1-led.xml"
+
+          # Maintainer profile must be non-empty
+          profile = (prof_root.findtext('Profile') or '').strip()
+          assert len(profile) >= 10, "ca_profile.xml <Profile> is empty or too short"
+
+          # Verify icon.png is a real PNG file
+          icon_bytes = pathlib.Path('icon.png').read_bytes()
+          assert icon_bytes.startswith(b'\x89PNG\r\n\x1a\n'), "icon.png is missing or not a valid PNG"
+          print("CA templates and icon.png verified cleanly.")
+          EOF
+
+          # Verify bundled i2c-tools Slackware archive integrity
+          tar -tJf packages/i2c-tools-4.1-x86_64-1_slonly.txz >/dev/null
+          echo "Bundled i2c-tools .txz verified cleanly."
