@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Request a Feature / Idea
+    url: https://github.com/JhayceFrancis/unraid-lincstation-n1-led-plugin/discussions/categories/ideas
+    about: Suggest new RGB moods, schedules, or Unraid integrations and upvote community ideas.
+  - name: Unraid Forum Support Thread
+    url: https://forums.unraid.net/
+    about: General setup help and community discussion on the Unraid Forums.
