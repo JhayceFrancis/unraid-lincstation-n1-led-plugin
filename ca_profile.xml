@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Maintainer>
-  <Icon>https://raw.githubusercontent.com/JhayceFrancis/unraid-lincstation-n1-led-plugin/main/icon.svg</Icon>
+  <Icon>https://raw.githubusercontent.com/JhayceFrancis/unraid-lincstation-n1-led-plugin/main/icon.png</Icon>
   <Profile>Open-source Unraid plugins and self-hosted hardware utilities maintained by JhayceFrancis, including the LincStation N1 LED Controller for direct SMBus/I2C front-panel and RGB strip management. Support and bug reports are tracked via GitHub Issues.</Profile>
   <WebPage>https://github.com/JhayceFrancis/unraid-lincstation-n1-led-plugin</WebPage>
   <Forum>https://github.com/JhayceFrancis/unraid-lincstation-n1-led-plugin/issues</Forum>
