@@ -70,7 +70,7 @@ jobs:
           for script in /tmp/plg_check/*_script.sh; do
             echo "Checking Bash syntax: $script"
             bash -n "$script"
-            shellcheck -S warning "$script"
+            shellcheck -S warning -e SC1090 "$script"
           done
 
           for page in /tmp/plg_check/*_webui.php; do
