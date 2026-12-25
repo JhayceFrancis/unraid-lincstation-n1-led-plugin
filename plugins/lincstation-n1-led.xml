@@ -10,7 +10,7 @@
   <Description>Native Unraid LED and RGB light-strip controller for the LincPlus LincStation N1 (Intel Celeron N5105). Controls the front-panel power button, auto-detected network/SATA/NVMe indicators, and RGB strip moods directly over Intel SMBus/I2C (0x26)—replacing broken or incompatible vendor binaries with a full Unraid WebUI featuring visual multi-colour pickers, smooth gradient morphing, brightness/speed sliders, and auto-bundled i2c-tools.</Description>
   <Support>https://github.com/JhayceFrancis/unraid-lincstation-n1-led-plugin/issues</Support>
   <Project>https://github.com/JhayceFrancis/unraid-lincstation-n1-led-plugin</Project>
-  <Icon>https://raw.githubusercontent.com/JhayceFrancis/unraid-lincstation-n1-led-plugin/main/icon.svg</Icon>
+  <Icon>https://raw.githubusercontent.com/JhayceFrancis/unraid-lincstation-n1-led-plugin/main/icon.png</Icon>
   <IconFA>lightbulb-o</IconFA>
   <MinVer>6.12.0</MinVer>
   <Requires>LincPlus LincStation N1 hardware with acpi_enforce_resources=lax appended to Unraid Syslinux boot parameters.</Requires>
