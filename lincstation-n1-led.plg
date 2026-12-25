@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "lincstation-n1-led">
 <!ENTITY author    "JhayceFrancis">
-<!ENTITY version   "2026.12.24b">
+<!ENTITY version   "2026.12.24c">
 <!ENTITY launch    "Settings/LincStationLED">
 <!ENTITY gitURL    "https://raw.githubusercontent.com/&author;/unraid-&name;-plugin/main">
 <!ENTITY pluginURL "&gitURL;/&name;.plg">
@@ -10,21 +10,32 @@
 <!ENTITY emhttp    "/usr/local/emhttp/plugins/&name;">
 ]>
 
-<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" min="6.12.0" icon="lightbulb-o" support="https://github.com/&author;/unraid-&name;-plugin/issues">
+<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" min="6.12.0" support="https://github.com/&author;/unraid-&name;-plugin/issues">
 
 <CHANGES><![CDATA[
+### 2026.12.24c
+- Added pre-install cleanup hook so plugin updates always overwrite existing scripts, WebUI pages, and icons cleanly.
+- Added local PNG icon caching (`images/lincstation-n1-led.png`) for both the Plugins tab and Settings -> User Utilities.
+- Switched `led_daemon.sh` to direct decimal I2C writes (zero `printf` subshells per animation frame) and full 3-byte RGB register writes.
+- Fixed NVMe front-panel detection bitmasking so all populated NVMe bays (0-3) light accurately.
+
 ### 2026.12.24b
 - Auto-downloads, validates (`tar -tJf`), caches, and installs `i2c-tools` if missing on the host.
-- Added flicker-free live polling for front-panel network (`eth*`) and SATA/NVMe drive LEDs (no `/boot/config/go` boot restart required).
-- Added independent On/Off controls for the Power Button LED (White / Red / Off), Front Drive & Network Indicators, and RGB Light Strip.
-- Upgraded WebUI with visual HTML5 multi-colour picker (add, remove, reorder, live gradient preview bar, quick mood palettes), brightness slider, and animation speed control.
-- Added lighting mood presets: Slow Changing Rainbow, Hardware Rainbow Cycle, Fading In & Out (Breathe), Smooth Custom Gradient Flow, Static Rainbow, Static Custom Gradient, Solid Colour, and Off.
-- Added live hardware status banner plus built-in Setup Guide, Hardware Disclaimer, and Credits inside the WebUI.
+- Added independent Power Button, Front Indicator, and RGB Strip controls, HTML5 multi-colour gradient picker, lighting mood presets, and built-in WebUI documentation.
 
 ### 2026.12.24
 - Initial community release for LincPlus LincStation N1 (Intel Celeron N5105).
-- Direct SMBus/I2C (`i2c-i801`, chip `0x26`) control bypassing incompatible vendor binaries.
 ]]></CHANGES>
+
+<!-- 0. Pre-Install Cleanup (Ensures upgrades always overwrite scripts, WebUI & icon) -->
+<FILE Run="/bin/bash">
+<INLINE><![CDATA[#!/bin/bash
+if [ -x /usr/local/emhttp/plugins/lincstation-n1-led/scripts/rc.lincstation-n1-led ]; then
+    /usr/local/emhttp/plugins/lincstation-n1-led/scripts/rc.lincstation-n1-led stop
+fi
+rm -rf /usr/local/emhttp/plugins/lincstation-n1-led
+]]></INLINE>
+</FILE>
 
 <!-- 1. Background Hardware Daemon Script -->
 <FILE Name="&emhttp;/scripts/led_daemon.sh" Mode="0755">
@@ -36,7 +47,7 @@ trap 'rm -f "$PID_FILE"; exit 0' TERM INT
 CFG="/boot/config/plugins/lincstation-n1-led/lincstation-n1-led.cfg"
 [ -f "$CFG" ] && source "$CFG"
 
-# Defaults (backwards-compatible with older v2026.12.24 configs)
+# Defaults
 SERVICE="${SERVICE:-enable}"
 POWER_LED="${POWER_LED:-white}"
 FRONT_INDICATORS="${FRONT_INDICATORS:-auto}"
@@ -46,6 +57,22 @@ STRIP_PRESET="${STRIP_PRESET:-fading}"
 BRIGHTNESS="${BRIGHTNESS:-128}"
 SPEED="${SPEED:-5}"
 COLORS="${COLORS:-8000FF,00F3FF,0000FF,00B894,32CD32,8B5CF6,FF00FF}"
+
+# Sanitise numeric values to safe base-10 integers (strips leading zeros)
+if ! [[ "$BRIGHTNESS" =~ ^[0-9]+$ ]]; then BRIGHTNESS=128; fi
+BRIGHTNESS=$((10#$BRIGHTNESS))
+[ "$BRIGHTNESS" -lt 0 ] && BRIGHTNESS=0
+[ "$BRIGHTNESS" -gt 255 ] && BRIGHTNESS=255
+
+if ! [[ "$SPEED" =~ ^[0-9]+$ ]]; then SPEED=5; fi
+SPEED=$((10#$SPEED))
+[ "$SPEED" -lt 1 ] && SPEED=1
+[ "$SPEED" -gt 10 ] && SPEED=10
+
+if ! [[ "$FRONT_POLL" =~ ^[0-9]+$ ]]; then FRONT_POLL=10; fi
+FRONT_POLL=$((10#$FRONT_POLL))
+[ "$FRONT_POLL" -lt 2 ] && FRONT_POLL=2
+[ "$FRONT_POLL" -gt 300 ] && FRONT_POLL=300
 
 # Load Intel SMBus and I2C modules
 modprobe i2c-dev 2>/dev/null
@@ -67,15 +94,15 @@ fi
 
 # Stop hardware blinking on all front-panel registers
 for reg in 0x50 0x52 0x54 0x56 0x58 0x5A 0x5C 0x5E; do
-    i2cset -y "$BUS" 0x26 "$reg" 0x00
+    i2cset -y "$BUS" 0x26 "$reg" 0
 done
 
 # Master kill switch: turn every LED and the RGB strip completely off
 if [ "$SERVICE" != "enable" ]; then
-    i2cset -y "$BUS" 0x26 0xB0 0xFF
-    i2cset -y "$BUS" 0x26 0xB1 0xFF
-    i2cset -y "$BUS" 0x26 0x90 0x00
-    i2cset -y "$BUS" 0x26 0x91 0x00
+    i2cset -y "$BUS" 0x26 0xB0 255
+    i2cset -y "$BUS" 0x26 0xB1 255
+    i2cset -y "$BUS" 0x26 0x90 0
+    i2cset -y "$BUS" 0x26 0x91 0
     rm -f "$PID_FILE"
     exit 0
 fi
@@ -86,11 +113,11 @@ update_front_leds() {
     local A0_ON=0
     local A1_ON=0
 
-    # Independent Power Button LED (Bit 0x01 = White, Bit 0x02 = Red)
+    # Independent Power Button LED (Bit 1 = White, Bit 2 = Red)
     if [ "$POWER_LED" = "white" ]; then
-        A0_ON=$((A0_ON | 0x01))
+        A0_ON=$((A0_ON + 1))
     elif [ "$POWER_LED" = "red" ]; then
-        A0_ON=$((A0_ON | 0x02))
+        A0_ON=$((A0_ON + 2))
     fi
 
     # Independent Front Indicators (Network + SATA + NVMe)
@@ -102,57 +129,72 @@ update_front_leds() {
                 break
             fi
         done
-        [ "$NET_UP" -eq 1 ] && A0_ON=$((A0_ON | 0x04))
+        if [ "$NET_UP" -eq 1 ]; then
+            A0_ON=$((A0_ON + 4))
+        fi
 
         local SATA_COUNT
         SATA_COUNT=$(lsblk -d -n -o TRAN 2>/dev/null | grep -c "^sata$")
-        [ "$SATA_COUNT" -ge 1 ] && A0_ON=$((A0_ON | 0x10))
-        [ "$SATA_COUNT" -ge 2 ] && A0_ON=$((A0_ON | 0x40))
+        if [ "$SATA_COUNT" -ge 1 ]; then
+            A0_ON=$((A0_ON + 16))
+        fi
+        if [ "$SATA_COUNT" -ge 2 ]; then
+            A0_ON=$((A0_ON + 64))
+        fi
 
-        [ -e /dev/nvme0n1 ] && A1_ON=$((A1_ON \vert{} 0x01)) [ -e /dev/nvme1n1 ] && A1_ON=$((A1_ON | 0x04))
-        [ -e /dev/nvme2n1 ] && A1_ON=$((A1_ON \vert{} 0x10)) [ -e /dev/nvme3n1 ] && A1_ON=$((A1_ON | 0x40))
+        if [ -e /dev/nvme0n1 ]; then
+            A1_ON=$((A1_ON + 1))
+        fi
+        if [ -e /dev/nvme1n1 ]; then
+            A1_ON=$((A1_ON + 4))
+        fi
+        if [ -e /dev/nvme2n1 ]; then
+            A1_ON=$((A1_ON + 16))
+        fi
+        if [ -e /dev/nvme3n1 ]; then
+            A1_ON=$((A1_ON + 64))
+        fi
     fi
 
     local NEW_STATE="${A0_ON}:${A1_ON}"
-    [ "$NEW_STATE" = "$LAST_FRONT_STATE" ] && return 0
+    if [ "$NEW_STATE" = "$LAST_FRONT_STATE" ]; then
+        return 0
+    fi
 
-    local A0_OFF=$((0xFF ^ A0_ON))
-    local A1_OFF=$((0xFF ^ A1_ON))
+    local A0_OFF=$((255 - A0_ON))
+    local A1_OFF=$((255 - A1_ON))
 
-    [ "$A0_OFF" -gt 0 ] && i2cset -y "$BUS" 0x26 0xB0 "$(printf '0x\%02x' "$A0_OFF")"
-    [ "$A0_ON"  -gt 0 ] && i2cset -y "$BUS" 0x26 0xA0 "$(printf '0x\%02x' "$A0_ON")"
-    [ "$A1_OFF" -gt 0 ] && i2cset -y "$BUS" 0x26 0xB1 "$(printf '0x\%02x' "$A1_OFF")"
-    [ "$A1_ON"  -gt 0 ] && i2cset -y "$BUS" 0x26 0xA1 "$(printf '0x\%02x' "$A1_ON")"
+    if [ "$A0_OFF" -gt 0 ]; then
+        i2cset -y "$BUS" 0x26 0xB0 "$A0_OFF"
+    fi
+    if [ "$A0_ON" -gt 0 ]; then
+        i2cset -y "$BUS" 0x26 0xA0 "$A0_ON"
+    fi
+    if [ "$A1_OFF" -gt 0 ]; then
+        i2cset -y "$BUS" 0x26 0xB1 "$A1_OFF"
+    fi
+    if [ "$A1_ON" -gt 0 ]; then
+        i2cset -y "$BUS" 0x26 0xA1 "$A1_ON"
+    fi
 
     LAST_FRONT_STATE="$NEW_STATE"
 }
 
-# Delta RGB writer to minimise SMBus traffic during smooth animations
-LAST_R=-1
-LAST_G=-1
-LAST_B=-1
-write_rgb_delta() {
-    local R=$1 G=$2 B=$3
-    if [ "$R" -ne "$LAST_R" ]; then
-        i2cset -y "$BUS" 0x26 0x92 "$(printf '0x\%02x' "$R")"
-        LAST_R=$R
-    fi
-    if [ "$G" -ne "$LAST_G" ]; then
-        i2cset -y "$BUS" 0x26 0x93 "$(printf '0x\%02x' "$G")"
-        LAST_G=$G
-    fi
-    if [ "$B" -ne "$LAST_B" ]; then
-        i2cset -y "$BUS" 0x26 0x94 "$(printf '0x\%02x' "$B")"
-        LAST_B=$B
-    fi
+# Full 3-byte RGB writer so chip 0x26 always latches new colours cleanly
+write_rgb() {
+    i2cset -y "$BUS" 0x26 0x92 "$1"
+    i2cset -y "$BUS" 0x26 0x93 "$2"
+    i2cset -y "$BUS" 0x26 0x94 "$3"
 }
 
 # Apply initial Power Button + Front Indicator state immediately
 update_front_leds
 DO_FRONT_POLL=0
-[ "$FRONT_INDICATORS" = "auto" ] && DO_FRONT_POLL=1
+if [ "$FRONT_INDICATORS" = "auto" ]; then
+    DO_FRONT_POLL=1
+fi
 
-# Sanitize colour list into VALID_COLORS array
+# Sanitise colour list into VALID_COLORS array
 VALID_COLORS=()
 IFS=',' read -ra RAW_ARRAY <<< "$COLORS"
 for RAW_HEX in "${RAW_ARRAY[@]}"; do
@@ -162,14 +204,9 @@ for RAW_HEX in "${RAW_ARRAY[@]}"; do
         VALID_COLORS+=("$CLEAN")
     fi
 done
-[ "${#VALID_COLORS[@]}" -eq 0 ] && VALID_COLORS=("00F3FF")
-
-# Clamp speed (1-10) and brightness (0-255)
-[ "$SPEED" -lt 1 ] 2>/dev/null && SPEED=1
-[ "$SPEED" -gt 10 ] 2>/dev/null && SPEED=10
-[ "$BRIGHTNESS" -lt 0 ] 2>/dev/null && BRIGHTNESS=0
-[ "$BRIGHTNESS" -gt 255 ] 2>/dev/null && BRIGHTNESS=255
-HEX_BRIGHT=$(printf '0x\%02x' "$BRIGHTNESS")
+if [ "${#VALID_COLORS[@]}" -eq 0 ]; then
+    VALID_COLORS=("00F3FF")
+fi
 
 # Speed lookup tables (index 1 = slowest, index 10 = fastest)
 BREATHE_DELAYS=(0 14 12 10 8 6 5 4 3 2 1)
@@ -179,32 +216,34 @@ INTERP_TICKS=(0 0.60 0.48 0.38 0.30 0.22 0.16 0.12 0.09 0.06 0.04)
 STRIP_LOOP_TYPE="none"
 ANIM_PALETTE=()
 
-if [ "$STRIP_ENABLED" != "enable" ] \vert{}\vert{} [ "$STRIP_PRESET" = "off" ]; then
-    i2cset -y "$BUS" 0x26 0x90 0x00
-    i2cset -y "$BUS" 0x26 0x91 0x00
+STRIP_ACTIVE=1
+if [ "$STRIP_ENABLED" != "enable" ]; then STRIP_ACTIVE=0; fi
+if [ "$STRIP_PRESET" = "off" ]; then STRIP_ACTIVE=0; fi
+
+if [ "$STRIP_ACTIVE" -eq 0 ]; then
+    i2cset -y "$BUS" 0x26 0x90 0
+    i2cset -y "$BUS" 0x26 0x91 0
 else
     case "$STRIP_PRESET" in
         solid)
-            i2cset -y "$BUS" 0x26 0x90 0x00
-            i2cset -y "$BUS" 0x26 0x91 "$HEX_BRIGHT"
+            i2cset -y "$BUS" 0x26 0x90 0
+            i2cset -y "$BUS" 0x26 0x91 "$BRIGHTNESS"
             HEX="${VALID_COLORS[0]}"
-            write_rgb_delta $((16#${HEX:0:2})) $((16#${HEX:2:2})) $((16#${HEX:4:2}))
+            write_rgb $((16#${HEX:0:2})) $((16#${HEX:2:2})) $((16#${HEX:4:2}))
             ;;
         hw_rainbow)
-            i2cset -y "$BUS" 0x26 0x90 0x02
-            i2cset -y "$BUS" 0x26 0x91 "$HEX_BRIGHT"
+            i2cset -y "$BUS" 0x26 0x90 2
+            i2cset -y "$BUS" 0x26 0x91 "$BRIGHTNESS"
             ;;
         static_rainbow)
-            # Single-zone hardware: populate dual anchors (Cyan/Magenta) & hold luminous prismatic tone
-            i2cset -y "$BUS" 0x26 0x90 0x00
-            i2cset -y "$BUS" 0x26 0x91 "$HEX_BRIGHT"
-            write_rgb_delta 0 243 255
-            i2cset -y "$BUS" 0x26 0x95 0xFF
-            i2cset -y "$BUS" 0x26 0x96 0x00
-            i2cset -y "$BUS" 0x26 0x97 0xFF
+            i2cset -y "$BUS" 0x26 0x90 0
+            i2cset -y "$BUS" 0x26 0x91 "$BRIGHTNESS"
+            write_rgb 0 243 255
+            i2cset -y "$BUS" 0x26 0x95 255
+            i2cset -y "$BUS" 0x26 0x96 0
+            i2cset -y "$BUS" 0x26 0x97 255
             ;;
         static_custom_gradient)
-            # Compute blended RGB midpoint of the custom palette & write dual anchor registers
             SUM_R=0; SUM_G=0; SUM_B=0; CNT=${#VALID_COLORS[@]}
             for H in "${VALID_COLORS[@]}"; do
                 SUM_R=$((SUM_R + 16#${H:0:2}))
@@ -213,36 +252,36 @@ else
             done
             AVG_R=$((SUM_R / CNT)); AVG_G=$((SUM_G / CNT)); AVG_B=$((SUM_B / CNT))
             END_HEX="${VALID_COLORS[$((CNT - 1))]}"
-            i2cset -y "$BUS" 0x26 0x90 0x00
-            i2cset -y "$BUS" 0x26 0x91 "$HEX_BRIGHT"
-            write_rgb_delta "$AVG_R" "$AVG_G" "$AVG_B"
-            i2cset -y "$BUS" 0x26 0x95 "0x${END_HEX:0:2}"
-            i2cset -y "$BUS" 0x26 0x96 "0x${END_HEX:2:2}"
-            i2cset -y "$BUS" 0x26 0x97 "0x${END_HEX:4:2}"
+            i2cset -y "$BUS" 0x26 0x90 0
+            i2cset -y "$BUS" 0x26 0x91 "$BRIGHTNESS"
+            write_rgb "$AVG_R" "$AVG_G" "$AVG_B"
+            i2cset -y "$BUS" 0x26 0x95 $((16#${END_HEX:0:2}))
+            i2cset -y "$BUS" 0x26 0x96 $((16#${END_HEX:2:2}))
+            i2cset -y "$BUS" 0x26 0x97 $((16#${END_HEX:4:2}))
             ;;
         fading)
-            i2cset -y "$BUS" 0x26 0x90 0x01
-            i2cset -y "$BUS" 0x26 0x91 "$HEX_BRIGHT"
+            i2cset -y "$BUS" 0x26 0x90 1
+            i2cset -y "$BUS" 0x26 0x91 "$BRIGHTNESS"
             if [ "${#VALID_COLORS[@]}" -le 1 ]; then
                 HEX="${VALID_COLORS[0]}"
-                write_rgb_delta $((16#${HEX:0:2})) $((16#${HEX:2:2})) $((16#${HEX:4:2}))
+                write_rgb $((16#${HEX:0:2})) $((16#${HEX:2:2})) $((16#${HEX:4:2}))
             else
                 STRIP_LOOP_TYPE="breathe"
                 ANIM_PALETTE=("${VALID_COLORS[@]}")
             fi
             ;;
         slow_rainbow)
-            i2cset -y "$BUS" 0x26 0x90 0x00
-            i2cset -y "$BUS" 0x26 0x91 "$HEX_BRIGHT"
+            i2cset -y "$BUS" 0x26 0x90 0
+            i2cset -y "$BUS" 0x26 0x91 "$BRIGHTNESS"
             STRIP_LOOP_TYPE="interp"
             ANIM_PALETTE=("FF0000" "FF7F00" "FFFF00" "00FF00" "00F3FF" "0000FF" "8B5CF6" "FF00FF")
             ;;
         custom_gradient_flow)
-            i2cset -y "$BUS" 0x26 0x90 0x00
-            i2cset -y "$BUS" 0x26 0x91 "$HEX_BRIGHT"
+            i2cset -y "$BUS" 0x26 0x90 0
+            i2cset -y "$BUS" 0x26 0x91 "$BRIGHTNESS"
             if [ "${#VALID_COLORS[@]}" -le 1 ]; then
                 HEX="${VALID_COLORS[0]}"
-                write_rgb_delta $((16#${HEX:0:2})) $((16#${HEX:2:2})) $((16#${HEX:4:2}))
+                write_rgb $((16#${HEX:0:2})) $((16#${HEX:2:2})) $((16#${HEX:4:2}))
             else
                 STRIP_LOOP_TYPE="interp"
                 ANIM_PALETTE=("${VALID_COLORS[@]}")
@@ -285,19 +324,20 @@ if [ "$STRIP_LOOP_TYPE" = "breathe" ]; then
         fi
         if [ "$NOW" -ge "$NEXT_RGB" ]; then
             HEX="${ANIM_PALETTE[$COLOR_IDX]}"
-            write_rgb_delta $((16#${HEX:0:2})) $((16#${HEX:2:2})) $((16#${HEX:4:2}))
-            COLOR_IDX=$(( (COLOR_IDX + 1) % PAL_LEN ))
+            write_rgb $((16#${HEX:0:2})) $((16#${HEX:2:2})) $((16#${HEX:4:2}))
+            COLOR_IDX=$((COLOR_IDX + 1))
+            if [ "$COLOR_IDX" -ge "$PAL_LEN" ]; then COLOR_IDX=0; fi
             NEXT_RGB=$((NOW + CYCLE_DELAY))
         fi
 
         SLEEP_SEC=3600
         if [ "$DO_FRONT_POLL" -eq 1 ]; then
             DIFF=$((NEXT_FRONT - SECONDS))
-            [ "$DIFF" -lt "$SLEEP_SEC" ] && SLEEP_SEC=$DIFF
+            if [ "$DIFF" -lt "$SLEEP_SEC" ]; then SLEEP_SEC=$DIFF; fi
         fi
         DIFF=$((NEXT_RGB - SECONDS))
-        [ "$DIFF" -lt "$SLEEP_SEC" ] && SLEEP_SEC=$DIFF
-        [ "$SLEEP_SEC" -lt 1 ] && SLEEP_SEC=1
+        if [ "$DIFF" -lt "$SLEEP_SEC" ]; then SLEEP_SEC=$DIFF; fi
+        if [ "$SLEEP_SEC" -lt 1 ]; then SLEEP_SEC=1; fi
         sleep "$SLEEP_SEC"
     done
 fi
@@ -310,7 +350,8 @@ if [ "$STRIP_LOOP_TYPE" = "interp" ]; then
     IDX=0
 
     while true; do
-        NEXT_IDX=$(( (IDX + 1) % PAL_LEN ))
+        NEXT_IDX=$((IDX + 1))
+        if [ "$NEXT_IDX" -ge "$PAL_LEN" ]; then NEXT_IDX=0; fi
         C1="${ANIM_PALETTE[$IDX]}"
         C2="${ANIM_PALETTE[$NEXT_IDX]}"
         R1=$((16#${C1:0:2})); G1=$((16#${C1:2:2})); B1=$((16#${C1:4:2}))
@@ -325,7 +366,7 @@ if [ "$STRIP_LOOP_TYPE" = "interp" ]; then
             R=$(( R1 + (R2 - R1) * s / STEPS ))
             G=$(( G1 + (G2 - G1) * s / STEPS ))
             B=$(( B1 + (B2 - B1) * s / STEPS ))
-            write_rgb_delta "$R" "$G" "$B"
+            write_rgb "$R" "$G" "$B"
             sleep "$TICK"
         done
 
@@ -370,7 +411,7 @@ esac
 <FILE Name="&emhttp;/LincStationLED.page">
 <INLINE><![CDATA[Menu="Utilities"
 Title="LincStation N1 LED"
-Icon="lightbulb-o"
+Icon="lincstation-n1-led.png"
 ---
 <?PHP
 $cfgFile = "/boot/config/plugins/lincstation-n1-led/lincstation-n1-led.cfg";
@@ -784,7 +825,7 @@ updatePresetNote();
 ]]></INLINE>
 </FILE>
 
-<!-- 4. Post-Install Hook (Auto-Install i2c-tools + Launch Daemon) -->
+<!-- 4. Post-Install Hook (Cache PNG Icon + Auto-Install i2c-tools + Launch Daemon) -->
 <FILE Run="/bin/bash">
 <INLINE><![CDATA[#!/bin/bash
 CFG_DIR="/boot/config/plugins/lincstation-n1-led"
@@ -793,8 +834,11 @@ PKG_DIR="$CFG_DIR/packages"
 PKG_NAME="i2c-tools-4.1-x86_64-1_slonly.txz"
 PKG_FILE="$PKG_DIR/$PKG_NAME"
 PKG_URL="https://raw.githubusercontent.com/JhayceFrancis/unraid-lincstation-n1-led-plugin/main/packages/$PKG_NAME"
+ICON_CACHE="$CFG_DIR/icon.png"
+ICON_TARGET="/usr/local/emhttp/plugins/lincstation-n1-led/images/lincstation-n1-led.png"
+ICON_URL="https://raw.githubusercontent.com/JhayceFrancis/unraid-lincstation-n1-led-plugin/main/icon.png"
 
-mkdir -p "$CFG_DIR" "$PKG_DIR"
+mkdir -p "$CFG_DIR" "$PKG_DIR" "$(dirname "$ICON_TARGET")"
 
 # 1. Create default config only if one does not already exist
 if [ ! -f "$CFG_FILE" ]; then
@@ -811,14 +855,38 @@ COLORS="8000FF,00F3FF,0000FF,00B894,32CD32,8B5CF6,FF00FF"
 EOF
 fi
 
-# 2. Auto-download, validate, cache, and install i2c-tools if missing
-if ! command -v i2cset >/dev/null 2>&1 || ! command -v i2cdetect >/dev/null 2>&1; then
-    echo "i2c-tools not detected. Checking local flash cache..."
-    if [ ! -f "$PKG_FILE" ] || ! tar -tJf "$PKG_FILE" >/dev/null 2>&1; then
-        echo "Downloading $PKG_NAME from plugin repository..."
-        curl -4 -fsSL --retry 2 --connect-timeout 10 "$PKG_URL" -o "$PKG_FILE.tmp" || \
-        curl -fsSL --retry 2 --connect-timeout 10 "$PKG_URL" -o "$PKG_FILE.tmp"
+# 2. Download and cache local PNG icon for Plugins tab and Settings -> User Utilities
+if ! curl -4 -fsSL --retry 2 --connect-timeout 10 "$ICON_URL" -o "$ICON_CACHE.tmp"; then
+    curl -fsSL --retry 2 --connect-timeout 10 "$ICON_URL" -o "$ICON_CACHE.tmp"
+fi
+if [ -s "$ICON_CACHE.tmp" ]; then
+    mv "$ICON_CACHE.tmp" "$ICON_CACHE"
+else
+    rm -f "$ICON_CACHE.tmp"
+fi
+if [ -s "$ICON_CACHE" ]; then
+    cp "$ICON_CACHE" "$ICON_TARGET"
+fi
 
+# 3. Auto-download, validate, cache, and install i2c-tools if missing
+NEED_I2C=0
+if ! command -v i2cset >/dev/null 2>&1; then NEED_I2C=1; fi
+if ! command -v i2cdetect >/dev/null 2>&1; then NEED_I2C=1; fi
+
+if [ "$NEED_I2C" -eq 1 ]; then
+    echo "i2c-tools not detected. Checking local flash cache..."
+    NEED_DL=0
+    if [ ! -f "$PKG_FILE" ]; then
+        NEED_DL=1
+    elif ! tar -tJf "$PKG_FILE" >/dev/null 2>&1; then
+        NEED_DL=1
+    fi
+
+    if [ "$NEED_DL" -eq 1 ]; then
+        echo "Downloading $PKG_NAME from plugin repository..."
+        if ! curl -4 -fsSL --retry 2 --connect-timeout 10 "$PKG_URL" -o "$PKG_FILE.tmp"; then
+            curl -fsSL --retry 2 --connect-timeout 10 "$PKG_URL" -o "$PKG_FILE.tmp"
+        fi
         if [ -f "$PKG_FILE.tmp" ] && tar -tJf "$PKG_FILE.tmp" >/dev/null 2>&1; then
             mv "$PKG_FILE.tmp" "$PKG_FILE"
         else
@@ -835,10 +903,10 @@ else
     echo "i2c-tools already installed."
 fi
 
-# 3. Stop any legacy standalone script and start the plugin daemon
+# 4. Stop any legacy standalone script and start the plugin daemon
 pkill -f jctower_leds.sh 2>/dev/null
 /usr/local/emhttp/plugins/lincstation-n1-led/scripts/rc.lincstation-n1-led start
-echo "LincStation N1 LED Plugin (v2026.12.24b) installed. Access it via Settings -> User Utilities -> LincStation N1 LED."
+echo "LincStation N1 LED Plugin (v2026.12.24c) installed. Access it via Settings -> User Utilities -> LincStation N1 LED."
 ]]></INLINE>
 </FILE>
 
