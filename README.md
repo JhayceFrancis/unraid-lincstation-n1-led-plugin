@@ -45,6 +45,9 @@
   <a href="https://github.com/JhayceFrancis/unraid-lincstation-n1-led-plugin/commits/main">
     <img src="https://img.shields.io/github/last-commit/JhayceFrancis/unraid-lincstation-n1-led-plugin?style=for-the-badge&labelColor=020617&color=334155&logo=git&logoColor=white" alt="Last Commit" />
   </a>
+  <a href="https://github.com/JhayceFrancis/unraid-lincstation-n1-led-plugin/actions/workflows/validate-plugin.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/JhayceFrancis/unraid-lincstation-n1-led-plugin/validate-plugin.yml?branch=main&style=for-the-badge&label=Plugin%20CI&labelColor=020617&color=1AEDBA&logo=githubactions&logoColor=white" alt="Plugin CI Status" />
+  </a>
 </p>
 
 <!-- Quick Navigation Bar -->
